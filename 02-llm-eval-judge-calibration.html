@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM-as-a-Judge Calibration: an interactive explorable</title>
+<meta name="description" content="Set an LLM judge's error rates, undo them with Rogan-Gladen, and see how many eval items a ship gate really needs. Everything is computed live in the browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='4' cy='8' r='3.5' fill='%232370cd'/%3E%3Cpath d='M9 4.5h7v7H9z' fill='%23e05a12'/%3E%3C/svg%3E">
+<style>
+:root{
+  color-scheme:light dark;
+  --plane:light-dark(#f5f5f2,#0f1011); --surface:light-dark(#ffffff,#17181a);
+  --ink:light-dark(#191a1c,#ececec); --ink2:light-dark(#5c6066,#a6abb3);
+  --line:light-dark(#e2e2de,#2e3034); --axis:light-dark(#b9bbbf,#50545a);
+  --good:light-dark(#2370cd,#338ced); --bad:light-dark(#e05a12,#e76624);
+  --judge:light-dark(#009a80,#00a888); --judge-ink:light-dark(#00705c,#3cc7ad);
+  --yes:light-dark(#006c10,#53c556); --no:light-dark(#b3261e,#f2777a); --warn:light-dark(#7a5200,#f0b429);
+  --math:Cambria,"STIX Two Text","Times New Roman",serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--plane);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1440px;margin:0 auto;padding:18px 20px 56px}
+h1{font-size:25px;line-height:1.2;margin:0;letter-spacing:-.01em}
+h2{font-size:18px;line-height:1.3;margin:0 0 6px}
+h3{font-size:14.5px;margin:0 0 4px}
+p{margin:0 0 10px}
+a{color:var(--judge-ink)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--judge);outline-offset:2px;border-radius:2px}
+header{display:flex;gap:24px;justify-content:space-between;align-items:flex-start}
+.lede{margin:4px 0 12px;color:var(--ink2);max-width:135ch}
+#theme{flex:none;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;font-size:13px}
+
+/* scenes */
+#scenes{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.scene{text-align:left;background:var(--surface);border:1px solid var(--line);border-top:3px solid var(--line);border-radius:4px;padding:6px 10px 8px;font-size:13.5px;line-height:1.3}
+.scene b{display:inline-block;width:1.2em;color:var(--ink2);font-weight:500}
+.scene:hover{border-color:var(--axis)}
+.scene[aria-pressed=true]{border-top-color:var(--judge);font-weight:600}
+#story{margin:10px 0 8px;max-width:150ch;min-height:3em}
+.act{background:none;border:0;border-bottom:1.5px solid currentColor;padding:0;color:var(--judge-ink);font-weight:600}
+.act:hover{background:color-mix(in srgb,var(--judge) 14%,transparent)}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;font-size:12.5px;color:var(--ink2);margin:0 0 8px}
+.key svg{display:inline-block;width:11px;height:11px;vertical-align:-1px;margin-right:5px;overflow:visible}
+.key .toy{margin-left:auto}
+
+/* spine: one sheet, four columns, five stages */
+#spine{display:grid;grid-template-columns:330fr 330fr 300fr 340fr;grid-template-rows:repeat(4,auto);background:var(--surface);border:1px solid var(--line);border-radius:6px}
+.col{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:subgrid;grid-row:span 4;gap:8px 0;padding:12px 14px;border-left:1px solid var(--line);position:relative;min-width:0}
+.col:first-child{border-left:0}
+.col+.col::before{content:"›";position:absolute;left:-10px;top:13px;width:19px;height:19px;border-radius:50%;background:var(--surface);border:1px solid var(--line);color:var(--ink2);font:14px/15px system-ui;text-align:center}
+.heads{display:flex;gap:10px}
+.stage{flex:1;min-width:0}
+.head{background:none;border:0;padding:0;display:flex;gap:7px;align-items:center;font-size:13.5px;font-weight:600;white-space:nowrap}
+.head i{font-style:normal;font-size:11.5px;width:18px;height:18px;line-height:17px;text-align:center;border:1px solid var(--axis);border-radius:50%;flex:none}
+.head span{font-size:11.5px;font-weight:400;color:var(--judge-ink);border-bottom:1px solid currentColor;line-height:1.25}
+.head[aria-expanded=true] i{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+.big{display:block;font-size:27px;line-height:1.2;font-weight:600;letter-spacing:-.02em;margin-top:3px}
+.cap{display:block;font-size:12px;line-height:1.3;color:var(--ink2);min-height:2.6em}
+.viz{position:relative}
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{font-size:12px;fill:var(--ink2);paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round}
+svg .in text,svg text.in{stroke:none}
+svg .s{font-size:11px} svg .on{fill:var(--ink)} svg .w{font-weight:600;fill:var(--ink)} svg .n{font-size:18px;font-weight:600;fill:var(--ink)} svg .v{font-size:16px;font-weight:600;fill:var(--ink)}
+[data-tip]{cursor:help}
+
+/* identity: hue + shape = truth, filled / outlined = judge's verdict */
+.TP,.FN{--c:var(--good)} .FP,.TN{--c:var(--bad)}
+.q{transition:opacity .12s}
+.rib{fill:var(--c);fill-opacity:.42} .rib.FN,.rib.TN{fill-opacity:.09;stroke:var(--c);stroke-width:1.2}
+.seg{fill:var(--c)} .seg.out{fill-opacity:.12;stroke:var(--c);stroke-width:1.5}
+.cell rect{fill:var(--c);fill-opacity:var(--a)} .cell.FN rect,.cell.TN rect{fill-opacity:.07;stroke:var(--c);stroke-width:1.5}
+.dot{fill:var(--c)} .dot.FN,.dot.TN{fill:none;stroke:var(--c)}
+.term{white-space:nowrap;border-bottom:2px solid var(--c);padding-bottom:1px} .term.FN,.term.TN{border-bottom-style:dashed}
+body[data-lit] .q{opacity:.13}
+body[data-lit] .term.q{opacity:.35}
+body[data-lit~=TP] .q.TP,body[data-lit~=FP] .q.FP,body[data-lit~=FN] .q.FN,body[data-lit~=TN] .q.TN{opacity:1}
+body[data-lit~=TP] .term.TP,body[data-lit~=FP] .term.FP,body[data-lit~=FN] .term.FN,body[data-lit~=TN] .term.TN{background:color-mix(in srgb,var(--c) 20%,transparent)}
+body[data-hot=TP] .cell.TP rect,body[data-hot=FP] .cell.FP rect,body[data-hot=FN] .cell.FN rect,body[data-hot=TN] .cell.TN rect,
+body[data-hot=TP] .rib.TP,body[data-hot=FP] .rib.FP,body[data-hot=FN] .rib.FN,body[data-hot=TN] .rib.TN{stroke:var(--ink);stroke-width:2}
+
+/* chart furniture */
+.ax{stroke:var(--axis)} .gl{stroke:var(--line)} .ink{stroke:var(--ink);stroke-width:1.6;fill:none} .inkf{fill:var(--ink)}
+.truth{stroke:var(--ink);stroke-width:1.4;stroke-dasharray:2 3} .hit{fill:transparent;stroke:none}
+.gate{fill:var(--judge);fill-opacity:.1;stroke:var(--judge);stroke-opacity:.55}
+.jl{stroke:var(--judge);stroke-width:2;fill:none} .jf{fill:var(--judge)} .ja{fill:var(--judge);fill-opacity:.16}
+.ol{stroke:var(--ink2);stroke-width:2;fill:none} .of{fill:var(--ink2)} .oa{fill:var(--ink2);fill-opacity:.18}
+.faint{opacity:.45} .noise{fill:var(--ink2);fill-opacity:.13}
+.off{opacity:.35}
+.miss{stroke:var(--no);stroke-width:2.4} .fl{fill:url(#hatch);stroke:var(--ink2)}
+
+.eq{font-family:var(--math);font-size:clamp(13px,1.05vw,14.5px);line-height:1.6;border-top:1px solid var(--line);padding-top:6px;font-variant-numeric:tabular-nums lining-nums}
+.eq sub{font-size:.72em;line-height:0}
+.tok{white-space:nowrap}
+.ctl{display:grid;gap:7px;align-content:start;border-top:1px solid var(--line);padding-top:8px}
+.sl{display:grid;grid-template-columns:1fr auto;font-size:13px;line-height:1.35}
+.sl output{font-weight:600;font-variant-numeric:tabular-nums}
+.sl input{grid-column:1/-1;width:100%;margin:2px 0 0;accent-color:var(--judge);height:18px}
+.sw{display:flex;gap:8px;align-items:center;font-size:13px;line-height:1.3}
+.sw input{appearance:none;flex:none;width:32px;height:18px;margin:0;border-radius:9px;border:1px solid var(--axis);background:var(--line);position:relative;cursor:pointer;transition:background .15s}
+.sw input::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--ink2);transition:transform .15s}
+.sw input:checked{background:var(--judge);border-color:var(--judge)} .sw input:checked::after{transform:translateX(14px);background:#fff}
+.btn{justify-self:start;background:var(--surface);border:1px solid var(--axis);border-radius:4px;padding:4px 11px;font-size:13px}
+.btn:hover{border-color:var(--ink)}
+.row{display:flex;gap:10px;align-items:center;font-size:12.5px;color:var(--ink2)}
+
+.checks{list-style:none;margin:0 0 6px;padding:0;font-size:12.5px;line-height:1.35}
+.checks li{display:grid;grid-template-columns:16px 1fr auto;gap:0 6px;padding:3px 0;border-bottom:1px solid var(--line)}
+.checks small{grid-column:2/-1;font-size:11.5px;color:var(--ink2)}
+.yes{color:var(--yes)} .no{color:var(--no)} .meh{color:var(--ink2)} .yes,.no,.meh{font-weight:600}
+.alarm{position:absolute;left:8%;right:2%;top:66px;background:var(--surface);border:1.5px solid var(--no);border-radius:4px;padding:8px 10px;font-size:12.5px;line-height:1.4;box-shadow:0 4px 18px rgb(0 0 0/.18)}
+.alarm b{color:var(--no);display:block}
+
+/* math drawer */
+#drawer{background:var(--surface);border:1px solid var(--line);border-radius:6px;margin-top:10px;padding:14px 18px}
+#drawer h2{color:var(--ink)}
+#drawer .two{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:10px 34px}
+#drawer .m{font-family:var(--math);font-size:16px;line-height:1.75;margin:0 0 6px;font-variant-numeric:tabular-nums lining-nums}
+table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{padding:3px 14px 3px 0;text-align:left;border-bottom:1px solid var(--line);font-weight:400}
+th{color:var(--ink2)} td,th+th{text-align:right} td b{font-weight:600}
+.note{font-size:13px;color:var(--ink2)}
+
+/* pairwise lane */
+#pair{background:var(--surface);border:1px solid var(--line);border-radius:6px;margin-top:14px;padding:14px 18px;scroll-margin-top:10px}
+#pair>p{max-width:120ch}
+.lane{display:grid;grid-template-columns:230px 540fr 430fr;gap:10px 26px;align-items:start}
+.lane figure{margin:0;min-width:0} figcaption{font-size:12.5px;color:var(--ink2);margin-bottom:4px}
+#pair>#pairSay{margin:6px 0 0;min-height:1.5em;max-width:none}
+
+/* prose */
+.read{columns:3 320px;column-gap:34px;margin-top:26px}
+.read section{break-inside:avoid;padding-bottom:12px}
+.read p{font-size:14.5px}
+.foot{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:8px 40px;margin-top:14px;border-top:1px solid var(--line);padding-top:16px;font-size:13.5px}
+.foot ul{margin:0;padding-left:18px} .foot li{margin-bottom:6px}
+#status{font-size:12.5px;color:var(--ink2);margin-top:12px}
+
+#tip{position:fixed;z-index:9;pointer-events:none;max-width:290px;background:var(--ink);color:var(--plane);border-radius:4px;padding:7px 10px;font-size:12.5px;line-height:1.4;left:0;top:0}
+#tip b{display:block;font-size:14px}
+
+@media(max-width:1240px){
+  #spine{grid-template-columns:1fr 1fr;grid-template-rows:none}
+  .col{grid-template-rows:none;grid-row:auto;align-content:start}
+  .col:nth-child(3){border-left:0} .col:nth-child(n+3){border-top:1px solid var(--line)}
+  .col:nth-child(3)::before{left:calc(50% - 10px);top:-10px;transform:rotate(90deg)}
+  .viz>svg{max-width:430px;margin:0 auto} .eq{font-size:14.5px}
+  .lane{grid-template-columns:1fr 1fr} .lane .ctl{grid-column:1/-1;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+}
+@media(max-width:1000px){.lane{grid-template-columns:minmax(0,1fr)} .lane figure{max-width:600px}}
+@media(max-width:760px){
+  main{padding:14px 12px 40px}
+  #scenes{grid-template-columns:1fr 1fr} #spine,.lane,#drawer .two{grid-template-columns:minmax(0,1fr)}
+  .col{border-left:0} .col+.col{border-top:1px solid var(--line)}
+  .col+.col::before{left:calc(50% - 10px);top:-10px;transform:rotate(90deg)}
+  .foot{grid-template-columns:1fr} .key .toy{margin-left:0}
+  header{gap:10px} #drawer,#pair{padding:12px}
+  #gP text{font-size:18px} #gP .s{font-size:16px} #gW text{font-size:14px} #gW .s{font-size:13px} #gW .v{font-size:17px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important} html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>LLM-as-a-judge calibration</h1>
+    <p class="lede">A judge’s pass rate is not your system’s pass rate. Set the judge’s error rates, undo them with Rogan–Gladen, and see how many items your ship gate really needs.</p>
+  </div>
+  <button id="theme" type="button">Theme: auto</button>
+</header>
+<noscript><p><b>This page computes everything in the browser.</b> Turn on JavaScript for the live diagram. The explanations further down read on their own.</p></noscript>
+
+<nav id="scenes" aria-label="Scenarios"></nav>
+<p id="story" aria-live="polite"></p>
+
+<div class="key">
+  <span data-tip="TP" data-lit="TP" tabindex="0"><svg viewBox="0 0 11 11" aria-hidden="true"><circle class="dot TP" cx="5.5" cy="5.5" r="4.5"/></svg>TP: good answer, judge passes it</span>
+  <span data-tip="FN" data-lit="FN" tabindex="0"><svg viewBox="0 0 11 11" aria-hidden="true"><circle class="dot FN" cx="5.5" cy="5.5" r="4" stroke-width="1.6"/></svg>FN: good answer, judge fails it</span>
+  <span data-tip="FP" data-lit="FP" tabindex="0"><svg viewBox="0 0 11 11" aria-hidden="true"><rect class="dot FP" x="1" y="1" width="9" height="9"/></svg>FP: bad answer, judge passes it</span>
+  <span data-tip="TN" data-lit="TN" tabindex="0"><svg viewBox="0 0 11 11" aria-hidden="true"><rect class="dot TN" x="1.5" y="1.5" width="8" height="8" stroke-width="1.6"/></svg>TN: bad answer, judge fails it</span>
+  <span class="toy">Toy scale: up to 2,000 pass/fail items, one judge, two fixed error rates. <a href="#limits">What real judges add</a></span>
+</div>
+
+<section id="spine" aria-label="Pipeline: true system, noisy judge, confusion matrix, bias correction, ship gate">
+  <div class="col">
+    <div class="heads">
+      <div class="stage"><button class="head" type="button" data-stage="1" aria-expanded="false" aria-controls="drawer"><i>1</i>True system <span>math</span></button><b class="big" id="v1"></b><span class="cap" id="c1"></span></div>
+      <div class="stage"><button class="head" type="button" data-stage="2" aria-expanded="false" aria-controls="drawer"><i>2</i>Noisy judge <span>math</span></button><b class="big" id="v2"></b><span class="cap" id="c2"></span></div>
+    </div>
+    <div class="viz"><svg id="gA" viewBox="0 0 330 400" role="img"></svg></div>
+    <div class="eq" id="eA"></div>
+    <div class="ctl" data-ctl="p tpr tnr"></div>
+  </div>
+  <div class="col">
+    <div class="heads">
+      <div class="stage"><button class="head" type="button" data-stage="3" aria-expanded="false" aria-controls="drawer"><i>3</i>Confusion matrix and items <span>math</span></button><b class="big" id="v3"></b><span class="cap" id="c3"></span></div>
+    </div>
+    <div class="viz"><svg id="gB" viewBox="0 0 330 400" role="group" aria-label="Confusion matrix and one mark per eval item"></svg></div>
+    <div class="eq" id="eB"></div>
+    <div class="ctl" data-ctl="n"><div class="row"><button class="btn" id="redraw" type="button">Redraw sample</button><span id="seed"></span></div></div>
+  </div>
+  <div class="col">
+    <div class="heads">
+      <div class="stage"><button class="head" type="button" data-stage="4" aria-expanded="false" aria-controls="drawer"><i>4</i>Bias correction <span>math</span></button><b class="big" id="v4"></b><span class="cap" id="c4"></span></div>
+    </div>
+    <div class="viz"><svg id="gC" viewBox="0 0 300 400" role="img"></svg><div class="alarm" id="alarm" role="status" hidden></div></div>
+    <div class="eq" id="eC"></div>
+    <div class="ctl" data-ctl="rg cal m bar"></div>
+  </div>
+  <div class="col">
+    <div class="heads">
+      <div class="stage"><button class="head" type="button" data-stage="5" aria-expanded="false" aria-controls="drawer"><i>5</i>Ship gate: A vs. candidate B <span>math</span></button><b class="big" id="v5"></b><span class="cap" id="c5"></span></div>
+    </div>
+    <div class="viz"><ul class="checks" id="checks"></ul><svg id="gD" viewBox="0 0 340 312" role="img"></svg></div>
+    <div class="eq" id="eD"></div>
+    <div class="ctl" data-ctl="delta"></div>
+  </div>
+</section>
+
+<section id="drawer" aria-live="off" hidden></section>
+
+<section id="pair">
+  <h2>Side lane: the same judge, asked “A or B?”</h2>
+  <p>Give the judge both answers and it has a lean for each pair. Position bias moves the point where a lean becomes a win towards whichever answer sits in slot 1. Ask again with the order swapped and the point moves the other way, so every pair caught between the two cuts flips, and a flip tells you that the slot decided it.</p>
+  <div class="lane">
+    <div class="ctl" data-ctl="posOn pos verbOn verb swap" style="border:0;padding:0"></div>
+    <figure><figcaption id="capP"></figcaption><svg id="gP" viewBox="0 0 540 200" role="img"></svg></figure>
+    <figure><figcaption>B’s share of wins, with 95% intervals</figcaption><svg id="gW" viewBox="0 0 430 200" role="img"></svg></figure>
+  </div>
+  <p id="pairSay" aria-live="polite"></p>
+</section>
+
+<div class="read">
+  <section><h3>1. The number you want is the one you never see</h3>
+    <p>Every answer your system gives is either good or bad. The share that is good, <span data-v="p"></span> here, is what you want to report. You never see it, because grading every item by hand is the cost the judge was meant to save. It is on screen only because this page is a simulation.</p></section>
+  <section><h3>2. The judge mixes two errors into one score</h3>
+    <p>The judge rejects some good answers (<span data-v="miss"></span> of them) and lets some bad ones through (<span data-v="slip"></span> of them). In the diagram those two streams cross. The pass side ends up holding the good answers that survived plus the bad ones that slipped by, which is how a system at <span data-v="p"></span> reads <span data-v="q"></span>.</p>
+    <p class="note">Positive means <em>pass</em> on this page. Some guides, including the current Husain and Shankar FAQ, call a <em>failure</em> the positive class, which swaps TPR and TNR. Check which one you have before you paste rates into a formula.</p></section>
+  <section><h3>3. κ moves when the judge doesn’t</h3>
+    <p>Precision, recall, F1 and Cohen’s κ all need the truth column, so in production you can only compute them on your human-labelled set. Drag the true pass rate and watch κ change while TPR and TNR stay put. κ scores agreement on this mix of items. TPR and TNR describe the judge, and they are the two numbers the correction needs.</p></section>
+  <section><h3>4. Correcting means reading the judge’s line backwards</h3>
+    <p>Plot the judge’s pass rate against the true one and you get a straight line from 1 − TNR up to TPR. Its slope is J = TPR + TNR − 1, here <span data-v="J"></span>. Rogan–Gladen starts from the judge’s reading, goes across to that line, and drops down to the truth. With the correction off you are still using a line: the diagonal, which belongs to a perfect judge.</p>
+    <p>A flatter line magnifies every wobble on the way down. With the correction on, switch calibration uncertainty off: the interval keeps only the eval-set noise, as if TPR and TNR had been handed to you. Now drag the human labels down to 20. Most of the error bar comes from the labels, and more eval items will not remove it.</p></section>
+  <section><h3>5. The same slope shrinks every improvement</h3>
+    <p>A real lift reaches the gate multiplied by J, but the sampling noise does not shrink to match. The bell slides into the grey band and a real gain looks like noise. Correcting both scores divides the lift and its noise by the same J, so the p&#8209;value does not move at all. A better judge or more items will buy you power. The correction will not.</p>
+    <p>Which error hurts more depends on where your system sits. Near a 90% pass rate most answers are good, so TPR does most of the damage. Two judges with the same J can need very different N; stage 5’s math shows this judge with its two rates swapped.</p></section>
+  <section><h3>6. Swapping fixes the slot and nothing else</h3>
+    <p>Position bias belongs to the slot, so asking in both orders cancels it: two equal systems average exactly 50% for any size of bias. Verbosity bias belongs to the answer. It follows B into either slot, both orders agree, and the swap reports a clean, consistent, wrong win. In MT-Bench, judges picked the first answer in both orders for 30% (GPT-4), 50% (GPT-3.5) and 75% (Claude-v1) of pairs of similar answers. The +18 point bonus in scene 5 does it for <span data-v="flips5"></span>.</p></section>
+</div>
+
+<div class="foot">
+  <section id="limits"><h2>What this page leaves out</h2>
+    <ul>
+      <li><b>Toy against real.</b> Here every item is pass or fail and the judge errs at two fixed rates. Real error rates shift with topic, answer length, judge prompt and model version. For scale, MT-Bench used 80 questions and about 3,000 expert votes.</li>
+      <li><b>One judge, same errors for A and B.</b> If the judge treats B differently, for instance because B writes longer answers, a shared calibration can flip the sign of the comparison (Fiedler 2026). Measure TPR and TNR per system before you trust a corrected lift.</li>
+      <li><b>Human labels count as truth.</b> MT-Bench’s human experts agreed with each other 81% of the time on non-tied votes, and Shankar et al. saw graders change their criteria as they graded.</li>
+      <li><b>A and B are scored on separate samples,</b> which is what a two-proportion z-test assumes. If both answer the same items, a paired test usually needs fewer. Items that share a document or a conversation usually need more (Miller 2024).</li>
+      <li><b>Labels are split half good, half bad,</b> drawn independently of the eval set. One test at α = 0.05, run once: gating every commit without a correction raises the false-alarm rate.</li>
+      <li><b>Pairwise bias is a constant shift</b> and the judge is deterministic, so “slot 2 both times” never happens here. MT-Bench saw it in 0 to 5% of pairs with its default prompt.</li>
+      <li><b>The interval is approximate</b> (Lang and Reiczigel 2014) and clipped to 0–100%. Power and required N use the normal approximation; stage 5’s math compares it with an exact count of every outcome.</li>
+      <li><b>The starting sample, #17259, was chosen</b> so that every scene opens near its average. Redraw to see how far one run can wander.</li>
+    </ul></section>
+  <section><h2>Sources</h2>
+    <ul>
+      <li>Rogan and Gladen (1978), <a href="https://doi.org/10.1093/oxfordjournals.aje.a112510">Estimating prevalence from the results of a screening test</a>, <i>Am. J. Epidemiology</i> 107(1), 71–76. The correction in stage 4.</li>
+      <li>Cohen (1960), <a href="https://doi.org/10.1177/001316446002000104">A coefficient of agreement for nominal scales</a>, <i>Educational and Psychological Measurement</i> 20(1), 37–46. κ.</li>
+      <li>Zheng et al. (2023), <a href="https://arxiv.org/abs/2306.05685">Judging LLM-as-a-judge with MT-Bench and Chatbot Arena</a>. Position and verbosity bias, swapping, calling inconsistent pairs ties.</li>
+      <li>Shankar et al. (2024), <a href="https://arxiv.org/abs/2404.12272">Who validates the validators?</a> Aligning graders with people, and criteria drift.</li>
+      <li>Husain, <a href="https://hamel.dev/blog/posts/llm-judge/">Using LLM-as-a-judge for evaluation</a>; Husain and Shankar, <a href="https://hamel.dev/blog/posts/evals-faq/how-do-i-know-if-i-can-trust-my-automated-eval.html">How do I know if I can trust my automated eval?</a> Label about 100 examples per failure mode, report TPR and TNR.</li>
+      <li>Yan, <a href="https://eugeneyan.com/writing/llm-evaluators/">Evaluating the effectiveness of LLM-evaluators</a> and <a href="https://eugeneyan.com/writing/product-evals/">Product evals in three simple steps</a>. Collect 50 to 100 failures, run win/lose judgments in both orders.</li>
+      <li>Lang and Reiczigel (2014), <a href="https://doi.org/10.1016/j.prevetmed.2013.09.015">Confidence limits for prevalence of disease adjusted for estimated sensitivity and specificity</a>; Lee et al. (2026), <a href="https://arxiv.org/abs/2511.21140">How to correctly report LLM-as-a-judge evaluations</a>. The interval in stage 4.</li>
+      <li>Bross (1954), <a href="https://doi.org/10.2307/3001619">Misclassification in 2 × 2 tables</a>, <i>Biometrics</i> 10(4), 478–486. Equal error rates in both arms cost power.</li>
+      <li>Fiedler (2026), <a href="https://arxiv.org/abs/2605.06939">Bias and uncertainty in LLM-as-a-judge estimation</a>; Miller (2024), <a href="https://arxiv.org/abs/2411.00640">Adding error bars to evals</a>. Shared calibration, paired and clustered comparisons.</li>
+    </ul></section>
+</div>
+<p id="status"></p>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script>
+'use strict';
+/* ==================== CORE: pure functions, no DOM ==================== */
+const Z = 1.959963984540054;      // two-sided 5% critical value
+const Z80 = 0.8416212335729143;   // normal quantile for 80% power
+const EPS = 1e-9;
+const KNOWN = 1e12;               // a label count so large the rate is effectively exact
+const NMAX = 2000, MMAX = 500;
+const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
+// A rate measured on k labels, nudged towards 1/2 (Agresti-Coull style), and its variance.
+const smooth = (rate, k) => { const t = (k * rate + 1) / (k + 2); return { t, v: t * (1 - t) / (k + 2) }; };
+
+// Standard normal CDF, Marsaglia (2004) series: about 1e-15 absolute error.
+function Phi(x) {
+  if (!(x >= -8)) return 0;   // also catches NaN, which would never leave the loop
+  if (x > 8) return 1;
+  let s = x, t = 0, b = x, i = 1;
+  while (s !== t) { t = s; b *= x * x / (i += 2); s = t + b; }
+  return 0.5 + s * Math.exp(-0.5 * x * x - 0.91893853320467274178);
+}
+
+// Seeded uniform stream (mulberry32).
+function rng(seed) {
+  let a = Math.imul(seed + 1, 2654435761);
+  return () => {
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const uniforms = (seed, n) => Float64Array.from({ length: n }, rng(seed));
+
+// Each item keeps its own draws for a given seed, so moving a slider flips items one at a time.
+function drawItems(seed) {
+  const k = seed * 8;
+  return {
+    uA: uniforms(k, NMAX), vA: uniforms(k + 1, NMAX),          // system A: truth, judge noise
+    uB: uniforms(k + 2, NMAX), vB: uniforms(k + 3, NMAX),      // candidate B
+    good: uniforms(k + 4, MMAX / 2), bad: uniforms(k + 5, MMAX / 2), // calibration labels
+    lean: uniforms(k + 6, NMAX)                                // pairwise judge
+  };
+}
+
+/* --- the judge as a noisy channel --- */
+const youden = (tpr, tnr) => tpr + tnr - 1;
+const pObs = (p, tpr, tnr) => p * tpr + (1 - p) * (1 - tnr);
+const channel = (p, tpr, tnr) =>
+  ({ TP: p * tpr, FN: p * (1 - tpr), FP: (1 - p) * (1 - tnr), TN: (1 - p) * tnr });
+const cellOf = (good, pass) => good ? (pass ? 'TP' : 'FN') : (pass ? 'FP' : 'TN');
+
+// Grade n items. Truth is u < p; the judge passes a good item with prob TPR, a bad one with 1 - TNR.
+function runEval(u, v, n, p, tpr, tnr) {
+  const c = { TP: 0, FP: 0, FN: 0, TN: 0 };
+  for (let i = 0; i < n; i++) {
+    const good = u[i] < p;
+    c[cellOf(good, v[i] < (good ? tpr : 1 - tnr))]++;
+  }
+  return c;
+}
+
+// Works on counts or on probabilities. null means undefined (0/0), never NaN.
+function metrics({ TP, FP, FN, TN }) {
+  const n = TP + FP + FN + TN;
+  const po = (TP + TN) / n;
+  const pe = ((TP + FP) * (TP + FN) + (FN + TN) * (FP + TN)) / (n * n);
+  return {
+    po, pe,
+    kappa: 1 - pe > EPS ? (po - pe) / (1 - pe) : null,
+    precision: TP + FP > 0 ? TP / (TP + FP) : null,
+    recall: TP + FN > 0 ? TP / (TP + FN) : null,
+    f1: 2 * TP + FP + FN > 0 ? 2 * TP / (2 * TP + FP + FN) : null,
+    failPrecision: TN + FN > 0 ? TN / (TN + FN) : null,
+    failRecall: TN + FP > 0 ? TN / (TN + FP) : null
+  };
+}
+
+// Human-labelled calibration set: m/2 known-good and m/2 known-bad items scored by the same judge.
+function calibrate(goodDraws, badDraws, m, tpr, tnr) {
+  const k = m / 2;
+  let a = 0, b = 0;
+  for (let i = 0; i < k; i++) { a += goodDraws[i] < tpr; b += badDraws[i] < tnr; }
+  return { tpr: a / k, tnr: b / k, k };
+}
+
+/* Rogan-Gladen estimate (1978) with the Lang-Reiczigel interval (2014), the form Lee et al. (2026,
+   eq. 7-12) use for LLM judges. It carries both the eval-set and the calibration-set variance.
+   tpr = tnr = 1 with k = KNOWN reproduces the uncorrected reading: "correction off" and
+   "assume a perfect judge" are the same computation. */
+function estimate(q, tpr, tnr, n, k) {
+  const J = youden(tpr, tnr);
+  if (J <= EPS) return { ok: false, J, est: null, free: null, lo: 0, hi: 1, half: null, parts: [0, 0, 0] };
+  const z2 = Z * Z, n_ = n + z2, q_ = (n * q + z2 / 2) / n_;
+  const { t: t1, v: v1 } = smooth(tpr, k), { t: t0, v: v0 } = smooth(tnr, k);
+  const J_ = t1 + t0 - 1, th = (q_ + t0 - 1) / J_;
+  const parts = [q_ * (1 - q_) / n_, th * th * v1, (1 - th) ** 2 * v0];
+  const half = Z * Math.sqrt(parts[0] + parts[1] + parts[2]) / J_;
+  const mid = th + 2 * z2 * (th * v1 - (1 - th) * v0);
+  const free = (q + tnr - 1) / J;
+  return {
+    ok: true, J, est: clamp(free), free, lo: clamp(mid - half), hi: clamp(mid + half),
+    half, parts, n_, q_, t1, t0, J_, th, v1, v0, mid
+  };
+}
+
+/* --- A/B gate --- */
+// Pooled two-proportion z-test on counts.
+function zTest(xa, xb, n) {
+  const pooled = (xa + xb) / (2 * n), se = Math.sqrt(2 * pooled * (1 - pooled) / n);
+  const d = (xb - xa) / n, z = se > 0 ? d / se : 0;
+  return { d, pooled, se, z, p: 2 * Phi(-Math.abs(z)) };
+}
+const se0 = (qa, qb, n) => Math.sqrt((qa + qb) * (2 - qa - qb) / (2 * n));        // under "no lift"
+const se1 = (qa, qb, n) => Math.sqrt((qa * (1 - qa) + qb * (1 - qb)) / n);        // under the real lift
+function power(qa, qb, n) {
+  const d = Math.abs(qb - qa), crit = Z * se0(qa, qb, n), s = se1(qa, qb, n);
+  if (s < 1e-12) return d > crit ? 1 : 0;
+  return Phi((d - crit) / s) + Phi((-d - crit) / s);
+}
+// Items per arm for 80% power at two-sided 5%.
+function nFor80(qa, qb) {
+  const d = Math.abs(qb - qa);
+  return d < EPS ? Infinity : Math.ceil(((Z * se0(qa, qb, 1) + Z80 * se1(qa, qb, 1)) / d) ** 2);
+}
+// Binomial pmf, built outward from the mode so n = 2000 never underflows where it matters.
+function binomPmf(n, p) {
+  const f = new Float64Array(n + 1);
+  if (p <= 0 || p >= 1) { f[p <= 0 ? 0 : n] = 1; return f; }
+  const mode = Math.min(n, Math.floor((n + 1) * p)), odds = p / (1 - p);
+  let s = f[mode] = 1;
+  for (let k = mode; k < n; k++) s += f[k + 1] = f[k] * (n - k) / (k + 1) * odds;
+  for (let k = mode; k > 0; k--) s += f[k - 1] = f[k] * k / (n - k + 1) / odds;
+  return f.map(x => x / s);
+}
+// Exact gate behaviour: add up the probability of every outcome (xa, xb), no normal approximation.
+function exactGate(n, qa, qb) {
+  const fa = binomPmf(n, qa), fb = binomPmf(n, qb);
+  const span = q => {
+    const w = 7 * Math.sqrt(n * q * (1 - q)) + 1;
+    return [Math.max(0, Math.floor(n * q - w)), Math.min(n, Math.ceil(n * q + w))];
+  };
+  const [a0, a1] = span(qa), [b0, b1] = span(qb);
+  let higher = 0, up = 0, down = 0;
+  for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) {
+    const w = fa[a] * fb[b], s = a + b;
+    if (b > a) higher += w;
+    if ((b - a) ** 2 * 2 * n > Z * Z * s * (2 * n - s)) b > a ? up += w : down += w; // |z| > 1.96
+  }
+  return { higher, up, down };
+}
+
+/* --- pairwise judge --- */
+// A judge that silently grades both answers and guesses on equal grades picks the better one
+// with probability (1 + J) / 2, so its net win margin for B is J x lift: the pointwise attenuation again.
+const fairPick = (goodA, goodB, J) => goodA === goodB ? 0.5 : goodB ? (1 + J) / 2 : (1 - J) / 2;
+// margin > 0 leans to B. Slot-1 preference shifts the cut by pos: +pos when A is first, -pos when B is.
+// Verbosity bias follows the answer, not the slot. B is the longer answer on this page.
+function runPairs(D, n, pA, pB, J, pos, verb) {
+  const margin = new Float64Array(n), c = { A: 0, B: 0, flip: 0 };
+  let oneB = 0;
+  for (let i = 0; i < n; i++) {
+    const m = margin[i] = fairPick(D.uA[i] < pA, D.uB[i] < pB, J) + verb - D.lean[i];
+    const first = m > pos, second = m > -pos;   // does B win with A first? with B first?
+    oneB += first;
+    c[first && second ? 'B' : !first && !second ? 'A' : 'flip']++;
+  }
+  return { margin, oneB, ...c };
+}
+function expectPairs(pA, pB, J, pos, verb) {
+  let one = 0, swap = 0;
+  for (const a of [true, false]) for (const b of [true, false]) {
+    const w = (a ? pA : 1 - pA) * (b ? pB : 1 - pB), s = fairPick(a, b, J) + verb;
+    one += w * clamp(s - pos);
+    swap += w * (clamp(s - pos) + clamp(s + pos)) / 2;
+  }
+  return { one, swap };
+}
+// Win share for B (ties count half), an Agresti-Min style 95% interval, and an exact sign test.
+function winRate(b, a, n) {
+  const rate = (b + (n - a - b) / 2) / n;
+  const mid = (b + (n - a - b) / 2 + 1) / (n + 2);
+  const half = Z * Math.sqrt(Math.max(0, (a + b + 2) / (4 * (n + 2)) - (mid - 0.5) ** 2) / (n + 2));
+  const f = binomPmf(a + b, 0.5);
+  let tail = 0;
+  for (let k = 0; k <= Math.min(a, b); k++) tail += f[k];
+  return { rate, lo: clamp(mid - half), hi: clamp(mid + half), p: Math.min(1, 2 * tail) };
+}
+
+/* --- everything the page shows, from one settings object --- */
+function evaluate(S, D) {
+  const { n, tpr, tnr } = S, pA = S.p, pB = clamp(S.p + S.delta), J = youden(tpr, tnr);
+  const qA = pObs(pA, tpr, tnr), qB = pObs(pB, tpr, tnr);
+  const cells = runEval(D.uA, D.vA, n, pA, tpr, tnr), cellsB = runEval(D.uB, D.vB, n, pB, tpr, tnr);
+  const xA = cells.TP + cells.FP, xB = cellsB.TP + cellsB.FP;
+  const judge = S.cal ? calibrate(D.good, D.bad, S.m, tpr, tnr) : { tpr, tnr, k: KNOWN };
+  const raw = estimate(xA / n, 1, 1, n, KNOWN);
+  const fixed = estimate(xA / n, judge.tpr, judge.tnr, n, judge.k);
+  const used = S.rg ? fixed : raw;
+  const test = zTest(xA, xB, n);
+  // Corrected lift: dividing by J scales the lift and its noise alike, so the p-value stays put.
+  let lift = null;
+  if (fixed.ok) {
+    const d = test.d / fixed.J, qa = xA / n, qb = xB / n;
+    const half = Z * Math.sqrt((qa * (1 - qa) + qb * (1 - qb)) / n + d * d * (fixed.v1 + fixed.v0)) / fixed.J;
+    lift = { d, lo: d - half, hi: d + half };
+  }
+  const pos = S.posOn ? S.pos : 0, verb = S.verbOn ? S.verb : 0;
+  const pairs = runPairs(D, n, pA, pB, J, pos, verb);
+  return {
+    pA, pB, J, qA, qB, cells, cellsB, xA, xB, judge, raw, fixed, used, test, lift,
+    expected: channel(pA, tpr, tnr), m: metrics(cells), mExp: metrics(channel(pA, tpr, tnr)),
+    oracle: { d: pB - pA, s0: se0(pA, pB, n), s1: se1(pA, pB, n), power: power(pA, pB, n), n80: nFor80(pA, pB) },
+    noisy: { d: qB - qA, s0: se0(qA, qB, n), s1: se1(qA, qB, n), power: power(qA, qB, n), n80: nFor80(qA, qB) },
+    gate: exactGate(n, qA, qB),
+    pos, verb, pairs, pairExp: expectPairs(pA, pB, J, pos, verb), pairFair: expectPairs(pA, pB, J, 0, 0).one,
+    one: winRate(pairs.oneB, n - pairs.oneB, n), swap: winRate(pairs.B, pairs.A, n)
+  };
+}
+
+// Repeat the whole eval (new items, new labels) and count how often each interval holds the truth.
+function redraws(S, seed, reps) {
+  const r = rng(seed), k = S.m / 2;
+  const cdf = (n, p) => { let s = 0; return binomPmf(n, p).map(x => s += x); };
+  const draw = (F, u) => { let lo = 0, hi = F.length - 1; while (lo < hi) { const m = lo + hi >> 1; F[m] < u ? lo = m + 1 : hi = m; } return lo; };
+  const Fq = cdf(S.n, pObs(S.p, S.tpr, S.tnr)), F1 = cdf(k, S.tpr), F0 = cdf(k, S.tnr), out = [];
+  for (let i = 0; i < reps; i++) {
+    const q = draw(Fq, r()) / S.n, t1 = draw(F1, r()) / k, t0 = draw(F0, r()) / k;
+    const raw = estimate(q, 1, 1, S.n, KNOWN);
+    const fix = S.cal ? estimate(q, t1, t0, S.n, k) : estimate(q, S.tpr, S.tnr, S.n, KNOWN);
+    const hit = e => e.lo <= S.p + EPS && e.hi >= S.p - EPS;
+    out.push({ raw, fix, rawHit: hit(raw), fixHit: hit(fix) });
+  }
+  return out;
+}
+
+/* ==================== PRESETS ==================== */
+// Seed 17259 was picked so that every scene and every story button starts near its average. "Redraw" shows the spread.
+const SEED = 17259;
+const BASE = { m: 200, rg: false, cal: true, posOn: false, pos: 0.18, verbOn: false, verb: 0.12, swap: false };
+const PRESETS = [
+  { name: 'The 80% Judge Illusion',         p: 0.92, tpr: 0.85, tnr: 0.80, n: 400, delta: 0.05, bar: 0.85 },
+  { name: 'The Hallucination Blindspot',    p: 0.35, tpr: 0.90, tnr: 0.60, n: 400, delta: 0.10, bar: 0.50 },
+  { name: 'Tiny Eval Set Trap',             p: 0.70, tpr: 0.90, tnr: 0.85, n: 25,  delta: 0.08, bar: 0.60 },
+  { name: 'Calibrated Production Gate',     p: 0.88, tpr: 0.94, tnr: 0.93, n: 400, delta: 0.08, bar: 0.80, rg: true, m: 300 },
+  { name: 'Position-Biased Pairwise Judge', p: 0.75, tpr: 0.94, tnr: 0.93, n: 400, delta: 0.15, bar: 0.70, rg: true, m: 300, posOn: true }
+].map(s => ({ ...BASE, ...s }));
+
+/* ==================== SELF-TEST ==================== */
+function selftest() {
+  const fails = [];
+  let count = 0;
+  const ok = (name, cond) => { count++; if (!cond) fails.push(name); };
+  const near = (a, b, tol = 1e-9) => Math.abs(a - b) <= tol;
+  const ps = [0, 0.01, 0.2, 0.35, 0.5, 0.77, 0.92, 1], rates = [0.5, 0.55, 0.6, 0.75, 0.85, 0.94, 1];
+  const all = { obs: true, sum: true, rg: true, atten: true, kappa: true, flat: true };
+  for (const p of ps) for (const t of rates) for (const s of rates) {
+    const q = pObs(p, t, s), c = channel(p, t, s), J = youden(t, s), k = metrics(c).kappa;
+    all.obs &&= near(q, p * t + (1 - p) * (1 - s)) && near(q, c.TP + c.FP);
+    all.sum &&= near(c.TP + c.FP + c.FN + c.TN, 1);
+    if (J > EPS) all.rg &&= near(estimate(q, t, s, 400, KNOWN).est, p);
+    all.atten &&= near(pObs(Math.min(1, p + 0.08), t, s) - q, J * (Math.min(1, p + 0.08) - p));
+    // kappa against its closed form 2p(1-p)J / (q(1-p) + p(1-q))
+    if (k !== null) all.kappa &&= near(k, 2 * p * (1 - p) * J / (q * (1 - p) + p * (1 - q)));
+    if (p > 0 && p < 1) all.flat &&= near(metrics(channel(p, t, 1 - t)).kappa, 0) && near(metrics(channel(p, 1, 1)).kappa, 1);
+  }
+  ok('p_obs equals p*TPR + (1-p)*(1-TNR) and TP + FP', all.obs);
+  ok('channel cells sum to 1', all.sum);
+  ok('Rogan-Gladen on exact p_obs recovers p_true when TPR + TNR > 1', all.rg);
+  ok('observed lift equals J * lift', all.atten);
+  ok('kappa matches its closed form', all.kappa);
+  ok('kappa is 1 for a perfect judge and 0 when TPR + TNR = 1', all.flat);
+
+  // Required N: strictly up as |delta| shrinks, and as either rate falls with the other held fixed.
+  const n80 = (p, d, t, s) => nFor80(pObs(p, t, s), pObs(p + d, t, s));
+  const rising = a => a.every((x, i) => !i || x > a[i - 1]);
+  const down = [1, 0.95, 0.9, 0.8, 0.7, 0.6, 0.55];
+  let shrink = true, degrade = true;
+  for (const p of [0.2, 0.5, 0.75]) for (const s of [1, 0.85, 0.7]) {
+    shrink &&= rising([0.25, 0.15, 0.08, 0.04, 0.02].map(d => n80(p, d, 0.9, s)));
+    shrink &&= rising([-0.15, -0.08, -0.04, -0.02].map(d => n80(p, d, 0.9, s)));
+    degrade &&= rising(down.map(x => n80(p, 0.05, x, s))) && rising(down.map(x => n80(p, 0.05, s, x)));
+  }
+  ok('required N rises strictly as |delta| shrinks', shrink);
+  ok('required N rises strictly as TPR or TNR falls', degrade);
+  const [qa, qb] = [0.8356, 0.9052], need = nFor80(qa, qb);
+  ok('power crosses 80% exactly at the required N', power(qa, qb, need) >= 0.8 && power(qa, qb, need - 1) < 0.8);
+  ok('power at zero lift equals the 5% false-alarm rate', near(power(0.7, 0.7, 400), 0.05));
+  const g = exactGate(400, qa, qb);
+  ok('closed-form power agrees with enumerating every outcome', near(g.up + g.down, power(qa, qb, 400), 0.02));
+  ok('normal CDF hits its reference points', near(Phi(Z), 0.975, 1e-12) && near(Phi(Z80), 0.8, 1e-12) && Phi(0) === 0.5);
+
+  // Uninformative judge and every slider extreme: no NaN anywhere, Infinity only as "no N is enough".
+  const flat = evaluate({ ...PRESETS[0], tpr: 0.5, tnr: 0.5, rg: true, cal: false }, drawItems(1));
+  ok('TPR + TNR <= 1 is flagged, not divided by', !flat.fixed.ok && flat.fixed.est === null && flat.noisy.n80 === Infinity
+    && !estimate(0.5, 0.4, 0.5, 100, 50).ok);
+  const clean = (o, key) => typeof o === 'number' ? !Number.isNaN(o) && (key === 'n80' || Number.isFinite(o))
+    : !o || typeof o !== 'object' || ArrayBuffer.isView(o) || Object.entries(o).every(([k, v]) => clean(v, k));
+  const D = drawItems(7);
+  let sound = true, whole = true;
+  for (const p of [0, 0.5, 1]) for (const tpr of [0.5, 1]) for (const tnr of [0.5, 1]) for (const n of [10, NMAX])
+    for (const m of [20, MMAX]) for (const delta of [-0.15, 0, 0.25]) {
+      const r = evaluate({ ...BASE, p, tpr, tnr, n, m, delta, bar: 0.85, rg: true, posOn: true, pos: 0.4, verbOn: true, verb: 0.25 }, D);
+      sound &&= clean(r);
+      whole &&= r.cells.TP + r.cells.FP + r.cells.FN + r.cells.TN === n && r.pairs.A + r.pairs.B + r.pairs.flip === n;
+    }
+  ok('no NaN or stray Infinity at any slider extreme', sound);
+  ok('every simulated item lands in exactly one cell', whole);
+
+  // Simulation and interval behave like the theory says.
+  let passes = 0;
+  for (let s = 1; s <= 20; s++) { const r = evaluate({ ...PRESETS[0], n: NMAX }, drawItems(s)); passes += r.xA; }
+  ok('simulated pass rate converges to p_obs', near(passes / (20 * NMAX), 0.798, 0.008));
+  const runs = redraws(PRESETS[0], 11, 400), share = k => runs.filter(r => r[k]).length / runs.length;
+  ok('corrected 95% interval covers the truth about 95% of the time', share('fixHit') >= 0.92 && share('fixHit') <= 0.99);
+  ok('raw interval misses the truth', share('rawHit') < 0.05);
+
+  // Pairwise: the swap removes position bias, one pass does not, and neither removes verbosity bias.
+  let swap = true;
+  for (const b of [0, 0.1, 0.18, 0.4]) swap &&= near(expectPairs(0.7, 0.7, 0.5, b, 0).swap, 0.5);
+  ok('AB/BA swap gives equal systems exactly 50% for any position bias', swap);
+  ok('one pass is off by the full position bias', near(expectPairs(0.7, 0.7, 0.5, 0.18, 0).one, 0.32));
+  ok('fair win margin equals J * lift', near(2 * expectPairs(0.6, 0.75, 0.87, 0, 0).one - 1, 0.87 * 0.15));
+  ok('swap leaves verbosity bias in place', expectPairs(0.7, 0.7, 0.5, 0.18, 0.12).swap > 0.6);
+
+  // The scenes show what their titles claim.
+  const P = PRESETS.map(s => evaluate(s, D));
+  ok('scene 1 reads 79.8%, below its bar', near(P[0].qA, 0.798) && P[0].qA < PRESETS[0].bar && PRESETS[0].p >= PRESETS[0].bar);
+  ok('scene 2 reads 57.5%, above its bar', near(P[1].qA, 0.575) && P[1].qA > PRESETS[1].bar && PRESETS[1].p < PRESETS[1].bar);
+  ok('scene 3 has under 15% power', P[2].noisy.power < 0.15 && P[2].oracle.power < 0.15);
+  ok('scene 4 has over 80% power', P[3].noisy.power > 0.8);
+  ok('scene 5 loses on one pass and wins after the swap', P[4].pairExp.one < 0.5 && P[4].pairExp.swap > 0.5);
+  return { fails, count };
+}
+/* ==================== END CORE ==================== */
+/* ==================== VIEW ==================== */
+const $ = id => document.getElementById(id);
+const lerp = (a, b, t) => a + (b - a) * t;
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Numbers as text. num() rounds halves away from zero, uses a real minus sign and never prints "-0.0".
+const num = (x, d = 1) => (+(x + Math.sign(x) * 1e-9).toFixed(d)).toFixed(d).replace('-', '−');
+const int = x => x === Infinity ? '∞' : Math.round(x).toLocaleString('en-US');
+const pc = (x, d = 1) => num(100 * x, d) + '%';
+const sg = (x, d = 1) => { const t = num(100 * x, d); return x > 0 && /[1-9]/.test(t) ? '+' + t : t; };
+const r2 = x => x === null ? 'n/a' : num(x, 2);
+const most = x => x > 0.995 && x < 1 - EPS ? '>99%' : x > EPS && x < 0.005 ? '<1%' : pc(x, 0);   // never rounds to certainty
+const pv = p => p < 0.0001 ? 'p < 0.0001' : 'p = ' + p.toFixed(p < 0.01 ? 4 : 3);
+const iv = e => `${num(100 * e.lo)}–${pc(e.hi)}`;
+const holds = (e, p) => e.lo <= p + EPS && e.hi >= p - EPS;
+
+// SVG as text.
+const px = x => Math.round(x * 10) / 10;
+const rect = (x, y, w, h, cls, more = '') => `<rect x="${px(x)}" y="${px(y)}" width="${px(Math.max(0, w))}" height="${px(Math.max(0, h))}" class="${cls}" ${more}/>`;
+const line = (x1, y1, x2, y2, cls, more = '') => `<line x1="${px(x1)}" y1="${px(y1)}" x2="${px(x2)}" y2="${px(y2)}" class="${cls}" ${more}/>`;
+const text = (x, y, t, cls = '', at = 'start', more = '') => `<text x="${px(x)}" y="${px(y)}" class="${cls}" text-anchor="${at}" ${more}>${t}</text>`;
+const path = (d, cls, more = '') => `<path d="${d}" class="${cls}" ${more}/>`;
+const disc = (x, y, r, cls, more = '') => `<circle cx="${px(x)}" cy="${px(y)}" r="${r}" class="${cls}" ${more}/>`;
+const curve = (f, a, b, steps = 60) => Array.from({ length: steps + 1 }, (_, i) => f(lerp(a, b, i / steps)).map(px).join(' ')).join('L');
+const tag = (tip, lit) => `data-tip="${tip}"` + (lit ? ` data-lit="${lit}"` : '');
+const term = (k, t) => `<span class="term q ${k}" ${tag(k, k)}>${t}</span>`;
+
+/* ---------- controls and state ---------- */
+const NS = [];
+for (let n = 10; n <= NMAX; n += n < 50 ? 1 : n < 200 ? 5 : n < 500 ? 10 : 50) NS.push(n);
+const CTL = {
+  p: ['True pass rate of A', 0, 100], tpr: ['TPR: good answers it passes', 50, 100], tnr: ['TNR: bad answers it fails', 50, 100],
+  n: ['Eval items per system, N', 0, NS.length - 1], m: ['Human labels for calibration, m', 20, MMAX, 10],
+  bar: ['Release bar', 40, 99], delta: ['True lift of B over A', -15, 25],
+  pos: ['Bonus for slot 1', 0, 40], verb: ['Bonus for the longer answer (B)', 0, 25],
+  rg: 'Rogan–Gladen correction', cal: 'Calibration uncertainty', posOn: 'Position bias', verbOn: 'Verbosity bias',
+  swap: 'Ask in both orders (AB/BA swap)'
+};
+const fromSlider = (k, v) => k === 'n' ? NS[v] : k === 'm' ? +v : v / 100;
+const toSlider = (k, x) => k === 'n' ? NS.reduce((b, n, i) => Math.abs(n - x) < Math.abs(NS[b] - x) ? i : b, 0) : k === 'm' ? x : Math.round(100 * x);
+function shownValue(k) {
+  if (k === 'n' || k === 'm') return int(S[k]);
+  if (k === 'pos' || k === 'verb') return sg(S[k], 0) + ' pts';
+  if (k !== 'delta') return pc(S[k], 0);
+  const real = clamp(S.p + S.delta) - S.p;
+  return sg(S.delta, 0) + ' pts' + (Math.abs(real - S.delta) > EPS ? `, capped at ${sg(real, 0)}` : '');
+}
+
+const S = { ...PRESETS[0], seed: SEED };   // what the controls say
+let D = drawItems(SEED), R, scene = 0, openStage = 0, frame = 0;
+// What is on screen: the same settings, gliding. Toggles become 0..1 mixes so the estimate slides.
+const target = () => ({
+  ...S, mix: +S.rg, calMix: +S.cal, posOn: true, verbOn: true, pos: S.posOn ? S.pos : 0, verb: S.verbOn ? S.verb : 0
+});
+const GLIDE = ['p', 'tpr', 'tnr', 'n', 'm', 'delta', 'bar', 'pos', 'verb', 'mix', 'calMix'];
+let shown = target();
+
+function go(patch, ms = 450) {
+  if (patch.seed !== undefined && patch.seed !== S.seed) D = drawItems(patch.seed);
+  Object.assign(S, patch);
+  sync();
+  cancelAnimationFrame(frame);
+  const from = shown, to = target(), t0 = performance.now();
+  const step = now => {
+    const t = clamp((now - t0) / ms), e = 1 - (1 - t) ** 3;
+    shown = { ...to };
+    if (t < 1) {
+      for (const k of GLIDE) shown[k] = lerp(from[k], to[k], e);
+      shown.n = Math.round(shown.n);
+      shown.m = 2 * Math.round(shown.m / 2);
+      frame = requestAnimationFrame(step);
+    }
+    draw(t === 1);
+  };
+  step(ms && !still.matches && !document.hidden ? t0 : Infinity);
+}
+
+/* ---------- stages 1 and 2: truth flows through the judge ---------- */
+function panelA(s, R) {
+  const x0 = 78, x1 = 254, mid = 166, top = 24, H = 350, gap = 14, c = R.expected;
+  const yBad = top + s.p * H + gap, yFail = top + R.qA * H + gap;
+  const from = { TP: top, FN: top + c.TP * H, FP: yBad, TN: yBad + c.FP * H };
+  const to = { TP: top, FP: top + c.TP * H, FN: yFail, TN: yFail + c.FN * H };
+  let o = rect(mid - 26, top - 6, 52, H + gap + 12, 'gate')
+    + text(68, 12, 'truth', 's', 'middle') + text(mid, 12, 'judge', 's', 'middle') + text(264, 12, 'verdict', 's', 'middle');
+  let names = '';
+  for (const k of ['TP', 'TN', 'FN', 'FP']) {
+    const h = c[k] * H, a = from[k], b = to[k];
+    if (h < 0.05) continue;
+    o += path(`M${x0} ${px(a)}C${mid} ${px(a)} ${mid} ${px(b)} ${x1} ${px(b)}V${px(b + h)}C${mid} ${px(b + h)} ${mid} ${px(a + h)} ${x0} ${px(a + h)}Z`, `rib q ${k}`, tag(k, k))
+      + rect(x1, b, 20, h, `seg q ${k}${k === 'FN' || k === 'TN' ? ' out' : ''}`, tag(k, k));
+    if (h >= 15) names += text(x0 + 6, a + h / 2 + 4, `${k} ${pc(c[k])}`, 's in on q ' + k, 'start', tag(k, k));
+    if (h >= 18 && (k === 'TP' || k === 'TN')) names += text(mid, (a + b + h) / 2 + 4, k === 'TP' ? `TPR ${pc(s.tpr, 0)}` : `TNR ${pc(s.tnr, 0)}`, 'w s in', 'middle', tag(k === 'TP' ? 'tpr' : 'tnr', k === 'TP' ? 'TP FN' : 'FP TN'));
+  }
+  const side = (x, at, y, name, v, tip, lit) => `<g ${tag(tip, lit)}>${text(x, y - 3, name, '', at)}${text(x, y + 14, v, 'v', at)}</g>`;
+  o += rect(58, top, 20, s.p * H, 'seg q TP FN', tag('good', 'TP FN')) + rect(58, yBad, 20, (1 - s.p) * H, 'seg q FP TN', tag('bad', 'FP TN')) + names
+    + side(51, 'end', top + s.p * H / 2, 'good', pc(s.p, 0), 'good', 'TP FN')
+    + side(51, 'end', yBad + (1 - s.p) * H / 2, 'bad', pc(1 - s.p, 0), 'bad', 'FP TN')
+    + side(281, 'start', top + R.qA * H / 2, 'passes', pc(R.qA), 'pass', 'TP FP')
+    + side(281, 'start', yFail + (1 - R.qA) * H / 2, 'fails', pc(1 - R.qA), 'fail', 'FN TN');
+  return [o, `${pc(s.p, 0)} of answers are good. The judge passes ${pc(s.tpr, 0)} of the good ones and fails ${pc(s.tnr, 0)} of the bad ones, so ${pc(R.qA)} pass overall.`];
+}
+
+/* ---------- stage 3: this run's items ---------- */
+const CELL = {
+  TP: ['true positive', 'a good answer the judge passes'], FN: ['false negative', 'a good answer the judge fails'],
+  FP: ['false positive', 'a bad answer the judge passes'], TN: ['true negative', 'a bad answer the judge fails']
+};
+const GRID_Y = 180;
+let grid = { n: 0, at: 0 };
+function panelB(s, R) {
+  const { cells: c, m } = R, n = s.n;
+  // Sorted by the truth draw, so the good/bad border slides along as p moves and no item changes place.
+  if (grid.n !== n || grid.D !== D) grid = { D, n, at: 0, order: Array.from({ length: n }, (_, i) => i).sort((a, b) => D.uA[a] - D.uA[b]) };
+  let cols = 15;
+  while (Math.ceil(n / cols) * 330 / cols > 218) cols++;
+  const size = grid.size = 330 / cols, w = Math.max(1, size * 0.11), marks = { TP: '', FN: '', FP: '', TN: '' };
+  grid.cols = cols;
+  const r = { TP: 0.4 * size, FN: 0.4 * size - w / 2, FP: 0.36 * size, TN: 0.36 * size - w / 2 }, shape = {};
+  for (const k in r) {
+    const a = r[k].toFixed(2), d = (2 * r[k]).toFixed(2);
+    shape[k] = k === 'TP' || k === 'FN' ? `a${a} ${a} 0 1 0 ${d} 0a${a} ${a} 0 1 0 -${d} 0` : `h${d}v${d}h-${d}z`;
+  }
+  grid.order.forEach((j, i) => {
+    const good = D.uA[j] < s.p, k = cellOf(good, D.vA[j] < (good ? s.tpr : 1 - s.tnr));
+    const x = (i % cols + 0.5) * size - r[k], y = GRID_Y + (Math.floor(i / cols) + 0.5) * size - (good ? 0 : r[k]);
+    marks[k] += `M${px(x)} ${px(y)}${shape[k]}`;
+  });
+  const cell = (k, x, y) => `<g class="cell q ${k}" tabindex="0" role="img" aria-label="${CELL[k][0]}: ${c[k]} items, ${CELL[k][1]}" style="--a:${num(0.1 + 0.42 * c[k] / n, 3)}" ${tag(k, k)}>`
+    + rect(x, y, 92, 46, '') + text(x + 8, y + 16, k, 's in') + text(x + 8, y + 37, int(c[k]), 'n in') + text(x + 85, y + 37, pc(c[k] / n), 's in', 'end') + '</g>';
+  const stat = (x, name, v, tip, lit) => `<g tabindex="0" role="img" aria-label="${name} ${r2(v)}" ${tag(tip, lit)}>${rect(x - 4, 122, 78, 34, 'hit')}${text(x, 133, name)}${text(x, 151, r2(v), 'v')}</g>`;
+  const o = text(98, 12, 'good answer', '', 'middle') + text(193, 12, 'bad answer', '', 'middle')
+    + text(46, 38, 'judge', '', 'end') + text(46, 52, 'passes', '', 'end') + text(46, 87, 'judge', '', 'end') + text(46, 101, 'fails', '', 'end')
+    + cell('TP', 52, 18) + cell('FP', 147, 18) + cell('FN', 52, 67) + cell('TN', 147, 67)
+    + `<g ${tag('pass', 'TP FP')}>${text(249, 38, int(R.xA), 'v')}${text(249, 53, `of ${int(n)} pass`)}</g>`
+    + `<g ${tag('fail', 'FN TN')}>${text(249, 87, int(n - R.xA), 'v')}${text(249, 102, `of ${int(n)} fail`)}</g>`
+    + stat(0, 'κ', m.kappa, 'kappa', 'TP FP FN TN') + stat(84, 'precision', m.precision, 'prec', 'TP FP') + stat(168, 'recall', m.recall, 'rec', 'TP FN') + stat(252, 'F1', m.f1, 'f1', 'TP FP FN')
+    + text(0, 173, 'one mark per item, good answers first', 's')
+    + Object.keys(marks).map(k => path(marks[k], `dot q ${k}`, k === 'FN' || k === 'TN' ? `stroke-width="${px(w)}"` : '')).join('')
+    + rect(0, 0, size, size, 'ink', 'id="ring" visibility="hidden"')
+    + rect(0, GRID_Y, 330, Math.ceil(n / cols) * size, 'hit', `id="dots" tabindex="0" role="img" aria-label="${int(n)} items. Use the arrow keys to inspect them one by one." data-tip="item"`);
+  return [o, 'Confusion matrix and one mark per eval item'];
+}
+// i is a position in the sorted grid.
+function pickItem(i) {
+  grid.at = clamp(i, 0, grid.n - 1);
+  const s = shown, j = grid.order[grid.at], good = D.uA[j] < s.p, pass = D.vA[j] < (good ? s.tpr : 1 - s.tnr), k = cellOf(good, pass);
+  const ring = $('ring');
+  ring.setAttribute('x', px(grid.at % grid.cols * grid.size));
+  ring.setAttribute('y', px(GRID_Y + Math.floor(grid.at / grid.cols) * grid.size));
+  ring.setAttribute('visibility', 'visible');
+  document.body.dataset.hot = k;
+  return [`Item ${j + 1}: ${CELL[k][0]}`, `Truth: ${good ? 'good' : 'bad'} answer. Judge says: ${pass ? 'pass' : 'fail'}.`];
+}
+
+/* ---------- stage 4: read the judge's line backwards ---------- */
+const CX = v => 34 + 254 * v, CY = v => 226 - 204 * v;
+const judgeAt = (v, j) => pObs(v, j.tpr, j.tnr);
+function panelC(s, R) {
+  const { judge, live: L } = R, q = R.xA / s.n, noise = Z * Math.sqrt(q * (1 - q) / s.n);
+  const v1 = smooth(judge.tpr, judge.k).v, v0 = smooth(judge.tnr, judge.k).v;
+  const slack = v => Z * s.calMix * Math.sqrt(v * v * v1 + (1 - v) ** 2 * v0);
+  const dim = t => `style="opacity:${num(t, 2)}"`;
+  const end = L.ok ? L.est : 1, lo = clamp(q - noise), hi = clamp(q + noise);
+  // both line names go where the fewest vertical lines run through them
+  const drops = [CX(s.p), CX(end)], calm = (spots, from, to) => {
+    const hits = x => drops.filter(d => d > x + from && d < x + to).length;
+    return spots.reduce((a, b) => hits(b) < hits(a) ? b : a);
+  };
+  const ox = calm([CX(0.2), CX(0.42)], 6, 78);
+  const tx = calm([CX(1) - 4, ...drops.map(d => d - 5)].filter(x => x > ox + 136), -56, 4), ty = Math.min(CY(judgeAt(0.5, judge)) + 22, 194);
+  let o = rect(CX(0), CY(1), 254, 204, 'hit', tag('line'))
+    + line(CX(0), CY(1), CX(1), CY(1), 'gl') + line(CX(1), CY(1), CX(1), CY(0), 'gl') + line(CX(0), CY(0), CX(1), CY(0), 'ax') + line(CX(0), CY(1), CX(0), CY(0), 'ax')
+    + rect(CX(0), CY(hi), CX(end) - CX(0), CY(lo) - CY(hi), 'noise', tag('noise'));
+  if (s.calMix > 0.01) o += path('M' + curve(v => [CX(v), CY(clamp(judgeAt(v, judge) + slack(v)))], 0, 1, 24) + 'L' + curve(v => [CX(v), CY(clamp(judgeAt(v, judge) - slack(v)))], 1, 0, 24) + 'Z', 'ja', tag('band'));
+  o += line(CX(0), CY(0), CX(1), CY(1), 'ol', dim(lerp(1, 0.4, s.mix)) + tag('diag'))
+    + line(CX(0), CY(judgeAt(0, judge)), CX(1), CY(judgeAt(1, judge)), 'jl', dim(lerp(0.5, 1, s.mix)) + tag('line'));
+  // the reading: across to the line in use, then down to the axis
+  if (L.ok) o += path(`M${CX(0)} ${px(CY(q))}H${px(CX(clamp(L.free, -0.03, 1.03)))}`, 'ink') + path(`M${px(CX(L.est))} ${px(CY(q))}V250`, 'ink', 'stroke-dasharray="none"');
+  o += line(CX(s.p), 16, CX(s.p), 266, 'truth', tag('truth'))
+    + text(clamp(CX(s.p), 62, 264), 11, `truth ${pc(s.p, 0)}`, 'w', 'middle', tag('truth'))
+    + text(10, 124, 'judge’s pass rate', 's', 'middle', 'transform="rotate(-90 10 124)"')
+    + text(30, CY(1) + 4, '100%', 's', 'end') + text(30, CY(0) + 4, '0%', 's', 'end')
+    + text(CX(0) + 5, CY(q) - 5, pc(q), 'w', 'start', tag('reading'))
+    + text(ox + 10, CY((ox - CX(0)) / 254) + 12, 'perfect judge', 's', 'start', tag('diag'))
+    + text(tx, ty, 'your judge', 's w', 'end', tag('line')) + text(tx, ty + 13, `slope ${r2(youden(judge.tpr, judge.tnr))}`, 's', 'end', tag('line')) + text(tx, ty + 26, s.cal ? 'measured' : 'exact', 's', 'end', tag('line'))
+    + text(CX(0), 241, '0%', 's') + text(CX(0.5), 241, 'true pass rate', 's', 'middle') + text(CX(1), 241, '100%', 's', 'end');
+  // the estimate as a bar, its interval, and the release bar it has to clear
+  o += `<g ${tag('est')}>` + rect(CX(0), 250, 254, 14, 'hit') + line(CX(0), 264, CX(1), 264, 'gl') + (L.ok ? rect(CX(0), 250, CX(L.est) - CX(0), 14, 'jf') : '')
+    + path(`M${px(CX(L.lo))} 257H${px(CX(L.hi))}M${px(CX(L.lo))} 252v10M${px(CX(L.hi))} 252v10`, 'ink') + '</g>'
+    + `<g ${tag('bar')}>` + path(`M${px(CX(s.bar))} 266l-5 8h10z`, 'inkf') + text(CX(s.bar) + (s.bar < 0.6 ? 9 : -9), 278, `release bar ${pc(s.bar, 0)}`, 's', s.bar < 0.6 ? 'start' : 'end') + '</g>';
+  // where the interval's variance comes from
+  const total = L.parts[0] + L.parts[1] + L.parts[2], k = s.m / 2;
+  const why = !s.rg ? ': not used' : !s.cal ? ': taken as exact' : '';
+  const rows = [`${int(s.n)} eval items`, why ? 'TPR' + why : `${k} good labels, for TPR`, why ? 'TNR' + why : `${k} bad labels, for TNR`];
+  o += text(0, 304, 'What the error bar is made of', 'w');
+  rows.forEach((name, i) => {
+    const y = 322 + 27 * i, share = total > 0 ? L.parts[i] / total : 0;
+    o += `<g ${tag('part' + i)} class="${i && why ? 'off' : ''}">` + rect(0, y - 12, 300, 25, 'hit') + text(0, y, name) + text(300, y, total > 0 ? pc(share, 0) : 'n/a', 'w', 'end')
+      + rect(0, y + 5, 300, 5, 'noise') + rect(0, y + 5, 300 * share, 5, 'jf') + '</g>';
+  });
+  return [o, `The judge read ${pc(q)}. ` + (L.ok ? `The estimate is ${pc(L.est)}, 95% interval ${iv(L)}. The truth is ${pc(s.p, 0)}.` : 'No estimate is possible.')];
+}
+
+/* ---------- stage 5: can the gate see the lift? ---------- */
+const PX = n => 34 + 74 * (Math.log10(n) - 1), PY = v => 284 - 92 * v;
+function panelD(s, R) {
+  const X = v => 170 + 400 * v, LIM = 0.425, H = 44;
+  const bell = (a, base, c, tip) => {
+    const crit = Z * a.s0, sd = Math.max(a.s1, 1e-4);
+    const top = v => [X(v), base - H * Math.exp(-0.5 * ((v - a.d) / sd) ** 2)];
+    const part = (lo, hi) => {
+      lo = Math.max(lo, a.d - 4 * sd, -LIM); hi = Math.min(hi, a.d + 4 * sd, LIM);
+      return hi > lo ? `M${px(X(lo))} ${base}L${curve(top, lo, hi)}L${px(X(hi))} ${base}Z` : '';
+    };
+    const c0 = clamp(X(-crit), 0, 340), c1 = clamp(X(crit), 0, 340);
+    return `<g ${tag(tip)}>` + rect(0, base - H - 4, 340, H + 4, 'hit') + rect(c0, base - H - 4, c1 - c0, H + 4, 'noise') + path(part(-LIM, LIM), c + 'a')
+      + path(part(-LIM, -crit) + part(crit, LIM), c + 'f') + `<path d="M${curve(top, Math.max(-LIM, a.d - 4 * sd), Math.min(LIM, a.d + 4 * sd))}" class="${c}l"/>` + line(0, base, 340, base, 'ax') + '</g>';
+  };
+  const dl = R.pB - R.pA, lx = dl < 0 ? 340 : 0, la = dl < 0 ? 'end' : 'start', t = R.test;
+  const note = (y, name, a) => text(lx, y, name, 'w', la) + text(lx, y + 14, `${pc(a.power)} found`, '', la);
+  let o = text(0, 9, 'B − A over many reruns. Grey band: could be noise.', 's')
+    + bell(R.oracle, 66, 'o', 'bellO') + bell(R.noisy, 130, 'j', 'bellJ')
+    + line(X(R.oracle.d), 67, X(R.noisy.d), 85, 'ink', tag('shrink'))
+    + text(X(dl) + (dl < 0 ? -8 : 8), 80, `lift × ${r2(R.J)}`, 's', dl < 0 ? 'end' : 'start', tag('shrink'))
+    + note(32, 'perfect judge', R.oracle) + note(98, 'your judge', R.noisy)
+    + `<g ${tag('run')}>` + path(`M${px(X(clamp(t.d, -LIM, LIM)))} 132l-4.5 7h9z`, 'inkf') + text(clamp(X(t.d), 42, 298), 150, `this run ${sg(t.d)}`, 's w', 'middle') + '</g>';
+  for (const v of [-0.4, -0.2, 0, 0.2, 0.4]) o += line(X(v), 130, X(v), 134, 'ax') + text(clamp(X(v), 0, 340), 164, v ? sg(v, 0) : '0', 's', v < -0.3 ? 'start' : v > 0.3 ? 'end' : 'middle');
+  // power against N
+  o += text(0, 184, 'Power against N', 'w') + line(34, PY(0), 330, PY(0), 'ax') + line(34, PY(0.8), 330, PY(0.8), 'truth')
+    + text(30, PY(1) + 4, '100%', 's', 'end') + text(30, PY(0.8) + 4, '80%', 's', 'end') + text(30, PY(0) + 4, '0%', 's', 'end');
+  for (const n of [10, 100, 1000, 10000, 100000]) o += line(PX(n), PY(0), PX(n), PY(0) + 4, 'ax') + text(PX(n), 299, n < 1000 ? n : n / 1000 + 'k', 's', 'middle');
+  const trace = (qa, qb) => 'M' + curve(e => [PX(10 ** e), PY(power(qa, qb, 10 ** e))], 1, 5);
+  o += line(PX(s.n), PY(1), PX(s.n), PY(0), 'ax') + path(trace(R.pA, R.pB), 'ol') + path(trace(R.qA, R.qB), 'jl')
+    + disc(PX(s.n), PY(R.oracle.power), 3.5, 'of') + disc(PX(s.n), PY(R.noisy.power), 3.5, 'jf')
+    + text(PX(s.n) + (s.n > 900 ? -5 : 5), PY(R.noisy.power > 0.15 ? 0 : 0.45) - 4, `N = ${int(s.n)}`, 's w', s.n > 900 ? 'end' : 'start');
+  // the N each judge needs; off the chart it becomes an arrow at the edge
+  const need = (n, c, dy, at) => n === Infinity ? '' : n > 1e5 ? text(330, PY(0.8) + dy, int(n) + ' →', 's w', 'end')
+    : disc(PX(Math.max(10, n)), PY(0.8), 4, c + 'f') + text(PX(Math.max(10, n)) + (at === 'end' ? -6 : 6), PY(0.8) + dy, int(n), 's w', at);
+  o += need(R.oracle.n80, 'o', -6, 'end') + need(R.noisy.n80, 'j', 14, R.noisy.n80 > 2e4 ? 'end' : 'start')
+    + rect(34, PY(1), 296, 92, 'hit', tag('curve'));
+  return [o, `Power ${pc(R.noisy.power)} with this judge and ${pc(R.oracle.power)} with a perfect judge, at ${int(s.n)} items per system.`];
+}
+
+/* ---------- pairwise lane ---------- */
+function panelP(s, R) {
+  const X = v => 270 + 208 * v, base = 156, w = 0.05, bins = {}, { pos } = R;
+  for (const m of R.pairs.margin) {
+    const b = bins[Math.floor(m / w)] ??= { A: 0, flip: 0, B: 0, n: 0 };
+    b[m > pos ? 'B' : s.swap && m > -pos ? 'flip' : 'A']++;
+    b.n++;
+  }
+  const k = 116 / Math.max(...Object.values(bins).map(b => b.n)), cls = { A: 'of', flip: 'fl', B: 'inkf' };
+  let o = '<pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="1" y1="0" x2="1" y2="4" style="stroke:var(--ink2)"/></pattern>';
+  for (const i in bins) {
+    let y = base;
+    for (const c in cls) if (bins[i][c]) o += rect(X(i * w) + 0.6, y -= bins[i][c] * k, 208 * w - 1.2, bins[i][c] * k, cls[c], tag(c === 'flip' ? 'flip' : 'win' + c));
+  }
+  o += line(X(-1.28), base, X(1.28), base, 'ax');
+  const cut = (v, name, at, on) => `<g class="${on ? '' : 'faint'}" ${tag('cut')}>${line(X(v), 22, X(v), base + 5, 'ink', on ? '' : 'stroke-dasharray="4 3"')}${text(X(v) + (at === 'end' ? -4 : 4), 172, name, 's', at)}</g>`;
+  o += cut(pos, 'cut, A in slot 1', 'start', true) + (pos > 0.004 || s.swap ? cut(-pos, 'cut, B in slot 1', 'end', s.swap) : '');
+  const { A, B, flip, oneB } = R.pairs;
+  o += s.swap ? text(2, 12, `A wins both orders: ${int(A)}`, 'w') + text(X(0), 12, `flips: ${int(flip)}`, 'w', 'middle') + text(538, 12, `B wins both orders: ${int(B)}`, 'w', 'end')
+    : text(2, 12, `A wins: ${int(s.n - oneB)}`, 'w') + text(538, 12, `B wins: ${int(oneB)}`, 'w', 'end');
+  o += text(2, 192, '← judge leans to A', 's') + text(538, 192, 'judge leans to B →', 's', 'end');
+  return [o, s.swap ? `In both orders A wins ${A} pairs, B wins ${B}, and ${flip} flip.` : `In one pass A wins ${s.n - oneB} pairs and B wins ${oneB}.`];
+}
+const callOf = w => w.p >= 0.05 ? 'too close to call' : w.rate > 0.5 ? 'judge picks B' : 'judge picks A';
+function panelW(s, R) {
+  const X = v => 132 + 228 * v, fair = R.pairFair;
+  const row = (y, name, sub, w, tip, on) => `<g ${tag(tip)} class="${on ? '' : 'faint'}">` + rect(0, y - 16, 430, 46, 'hit') + text(0, y, name, 'w') + text(0, y + 15, sub, 's')
+    + line(X(0), y, X(1), y, 'gl') + (w.lo === undefined ? disc(X(w.rate), y, 5, 'ol') : line(X(w.lo), y, X(w.hi), y, 'ink', 'stroke-width="2"') + disc(X(w.rate), y, 5, 'jf'))
+    + text(430, y + 4, pc(w.rate), 'v', 'end') + '</g>';
+  const o = line(X(0.5), 10, X(0.5), 172, 'truth') + row(34, 'no bias at all', 'long-run average', { rate: fair }, 'fair', true)
+    + row(88, 'one pass, A first', callOf(R.one), R.one, 'one', !s.swap) + row(142, 'both orders', callOf(R.swap), R.swap, 'swap', s.swap)
+    + text(X(0), 192, 'A wins all', 's') + text(X(0.5), 192, '50%', 's', 'middle') + text(X(1), 192, 'B wins all', 's', 'end');
+  return [o, `B’s share of wins: ${pc(fair)} with no bias, ${pc(R.one.rate)} in one pass, ${pc(R.swap.rate)} in both orders.`];
+}
+function pairSentence(s, R) {
+  const dl = R.pB - R.pA, w = s.swap ? R.swap : R.one, call = callOf(w);
+  const truth = Math.abs(dl) < EPS ? 'The two systems are equally good.' : `B is really ${num(100 * Math.abs(dl), 0)} points ${dl > 0 ? 'better' : 'worse'}.`;
+  const right = call === 'too close to call' ? Math.abs(dl) < EPS : Math.abs(dl) > EPS && (dl > 0) === (w.rate > 0.5);
+  const how = s.swap ? `Both orders: B wins ${int(R.pairs.B)} pairs, A wins ${int(R.pairs.A)}, and ${int(R.pairs.flip)} flip and count as ties.`
+    : `One pass, A always in slot 1: B wins ${int(R.pairs.oneB)} of ${int(s.n)} pairs.`;
+  return `${how} B’s share is ${pc(w.rate)} (${pv(w.p)}): <b>${call}</b>. ${truth} <span class="${right ? 'yes' : 'no'}">${right ? '✓ right call' : call === 'too close to call' ? '✕ real difference missed' : '✕ wrong call'}</span>`;
+}
+
+/* ---------- headline numbers and formulas ---------- */
+function headlines(s, R) {
+  const bias = R.qA - s.p, u = R.live, dl = R.pB - R.pA, flat = Math.abs(dl) < EPS, size = num(Math.abs(100 * dl), 0);
+  put('v1', pc(s.p, 0));
+  put('c1', 'of A’s answers are good. In production you never see this.');
+  put('v2', pc(R.qA));
+  put('c2', s.tpr + s.tnr > 2 - EPS ? 'a perfect judge reports the truth' : Math.abs(bias) < 5e-4 ? 'the judge’s average score. The two errors happen to cancel here.'
+    : `the judge’s average score, ${num(Math.abs(100 * bias))} points too ${bias < 0 ? 'low' : 'high'}`);
+  put('v3', pc(R.xA / s.n));
+  put('c3', `this run’s score: the judge passes ${int(R.xA)} of ${int(s.n)} items`);
+  put('v4', u.ok ? pc(u.est) : 'no estimate');
+  put('c4', !u.ok ? 'The judge’s score can’t be traced back to a true pass rate.'
+    : `${s.rg ? 'corrected' : 'correction off'}. 95% interval ${iv(u)} ${holds(u, s.p) ? 'holds' : '<b class="no">misses</b>'} the true ${pc(s.p, 0)}.`
+      + (s.mix === 1 && u.free !== u.est ? ` Capped: the formula gives ${pc(u.free)}.` : ''));
+  put('v5', pc(R.noisy.power));
+  put('c5', (flat ? 'chance of a false alarm: B is no better or worse than A' : `chance of finding B’s real ${size}-point ${dl > 0 ? 'lift' : 'regression'}`) + `. Perfect judge: ${pc(R.oracle.power)}.`);
+
+  const { TP, FP, FN, TN } = R.cells, d2 = x => num(x, 2), q = R.xA / s.n;
+  put('eA', `<span class="tok">p<sub>obs</sub> = ${term('TP', 'p · TPR')} + ${term('FP', '(1 − p)(1 − TNR)')}</span><br><span class="tok">= ${term('TP', `${d2(s.p)} × ${d2(s.tpr)}`)} + ${term('FP', `${d2(1 - s.p)} × ${d2(1 - s.tnr)}`)} = <b>${num(R.qA, 3)}</b></span>`);
+  put('eB', `<span class="tok">κ = 2(${term('TP', 'TP')}·${term('TN', 'TN')} − ${term('FP', 'FP')}·${term('FN', 'FN')})</span> <span class="tok">∕ (passes·bad + good·fails)</span><br>`
+    + `<span class="tok">= 2(${term('TP', TP)}·${term('TN', TN)} − ${term('FP', FP)}·${term('FN', FN)})</span> <span class="tok">∕ (${TP + FP}·${FP + TN} + ${TP + FN}·${FN + TN})</span> <span class="tok">= <b>${r2(R.m.kappa)}</b></span>`);
+  const b = s.rg ? num(R.judge.tnr, 3) : '1';
+  put('eC', `<span class="tok">q = (${term('TP', TP)} + ${term('FP', FP)}) ∕ ${s.n} = ${num(q, 3)}</span><br><span class="tok">p̂ = (q + TNR − 1) ∕ (TPR + TNR − 1)</span><br>`
+    + `<span class="tok">= (${num(q, 3)} + ${b} − 1) ∕ ${s.rg ? num(R.used.J, 3) : '(1 + 1 − 1)'} = <b>${R.used.ok ? num(R.used.est, 3) : 'no estimate'}</b></span>`);
+  put('eD', `<span class="tok">lift seen = J × lift = ${r2(R.J)} × ${num(100 * dl, 0)} = <b>${num(100 * R.noisy.d, 2)} points</b></span><br>`
+    + (flat ? '<span class="tok">no lift, so no N can find one</span>' : `<span class="tok">N for 80% power = <b>${R.noisy.n80 === Infinity ? 'no N is enough' : int(R.noisy.n80)}</b></span><br><span class="tok">with a perfect judge = ${int(R.oracle.n80)}</span>`));
+}
+
+function gates(s, R) {
+  const u = R.used, t = R.test, dl = R.pB - R.pA, flat = Math.abs(dl) < EPS, sig = t.p < 0.05;
+  const li = (icon, body, verdict, cls, small = '') => `<li><b>${icon}</b><span>${body}</span><span class="${cls}">${verdict}</span>${small && `<small>${small}</small>`}</li>`;
+  let o = '';
+  if (!u.ok) o += li('–', `No estimate for the ${pc(s.bar, 0)} bar`, 'can’t decide', 'meh', 'Its 95% interval is the whole range.');
+  else {
+    const pass = u.est >= s.bar, good = s.p >= s.bar - EPS;
+    o += li(pass ? '✓' : '✕', `${pc(u.est)} ${pass ? 'clears' : 'misses'} the ${pc(s.bar, 0)} bar`, pass === good ? 'right call' : pass ? 'bad release ships' : 'good release blocked', pass === good ? 'yes' : 'no',
+      `Its 95% interval ${u.lo < s.bar && s.bar < u.hi ? 'straddles' : 'is clear of'} the bar.`);
+  }
+  const [verdict, cls] = flat ? (sig ? ['false alarm', 'no'] : ['right call', 'yes']) : !sig ? [dl > 0 ? 'real lift missed' : 'regression missed', 'no']
+    : (t.d > 0) === (dl > 0) ? ['right call', 'yes'] : ['wrong direction', 'no'];
+  o += li(sig ? (t.d > 0 ? '✓' : '✕') : '–', `B − A = ${sg(t.d)}, ${pv(t.p)}`, verdict, cls);
+  o += li('!', 'Rule: ship if B > A', dl < -EPS ? `ships the regression: ${most(R.gate.higher)}` : `ships B in ${most(R.gate.higher)} of runs`, dl < -EPS ? 'no' : 'meh');
+  return o;
+}
+
+/* ---------- math drawers ---------- */
+const M = t => `<p class="m">${t}</p>`;
+const root = t => `√<span style="border-top:1px solid;padding:0 2px">${t}</span>`;
+const DRAWER = {
+  1: (s, R) => {
+    const good = R.cells.TP + R.cells.FN;
+    return ['True system', M(`good items in this sample = ${good} of ${int(s.n)} = <b>${pc(good / s.n)}</b>`)
+      + M(`sampling noise = ±1.96 × ${root(`p(1 − p) ∕ N`)} = ±1.96 × ${root(`${num(s.p, 2)} × ${num(1 - s.p, 2)} ∕ ${s.n}`)} = <b>±${num(100 * Z * Math.sqrt(s.p * (1 - s.p) / s.n))} points</b>`),
+      `<p>Even a perfect judge only sees a sample, so its score wobbles by that much around ${pc(s.p, 0)}. That part is ordinary and shrinks with N.</p><p class="note">To learn p directly you would label every item by hand. The cheaper route is to label a few, use them to measure the judge, and correct its score. Stage 4 does that.</p>`];
+  },
+  2: (s, R) => {
+    const c = R.expected, e = (1 - s.tpr) + (1 - s.tnr), cross = e > EPS ? (1 - s.tnr) / e : null, d = x => num(x, 2);
+    const cell = (k, a, b) => `<td>${term(k, `${d(a)} × ${d(b)} = ${num(c[k], 3)}`)}</td>`;
+    return ['Noisy judge', `<table><tr><th></th><th>judge passes</th><th>judge fails</th></tr><tr><th>good, ${pc(s.p, 0)}</th>${cell('TP', s.p, s.tpr)}${cell('FN', s.p, 1 - s.tpr)}</tr><tr><th>bad, ${pc(1 - s.p, 0)}</th>${cell('FP', 1 - s.p, 1 - s.tnr)}${cell('TN', 1 - s.p, s.tnr)}</tr><tr><th>all answers</th><td><b>${num(R.qA, 3)}</b></td><td>${num(1 - R.qA, 3)}</td></tr></table>`,
+      M(`bias = p<sub>obs</sub> − p = ${term('FP', 'FP')} − ${term('FN', 'FN')} = ${num(100 * c.FP)} − ${num(100 * c.FN)} = <b>${sg(R.qA - s.p)} points</b>`)
+      + (cross === null ? '<p>This judge makes no errors, so there is nothing to cancel.</p>'
+        : M(`p* = (1 − TNR) ∕ [(1 − TPR) + (1 − TNR)] = <b>${pc(cross)}</b>`) + `<p>At p* the two errors cancel and the raw score is right by luck. Below it this judge flatters you, above it the judge undersells you. It is the point where the two lines cross in stage 4.</p>`)];
+  },
+  3: (s, R) => {
+    const { TP, FP, FN, TN } = R.cells, m = R.m, n = s.n, X = v => 40 + 440 * v, Y = v => 130 - 110 * v;
+    const k = p => metrics(channel(p, s.tpr, s.tnr)).kappa ?? 0, row = (name, f, v) => `<tr><th>${name}</th><td>${f}</td><td><b>${r2(v)}</b></td></tr>`;
+    return ['Agreement, precision, recall', M(`p<sub>o</sub> = (${term('TP', TP)} + ${term('TN', TN)}) ∕ ${n} = ${num(m.po, 3)} <span class="note">judge and human agree</span>`)
+      + M(`p<sub>e</sub> = (${TP + FP}·${TP + FN} + ${FN + TN}·${FP + TN}) ∕ ${n}² = ${num(m.pe, 3)} <span class="note">agreement by chance</span>`)
+      + M(`κ = (p<sub>o</sub> − p<sub>e</sub>) ∕ (1 − p<sub>e</sub>) = <b>${r2(m.kappa)}</b>`)
+      + `<table><tr><th></th><th>counts</th><th>value</th></tr>${row('precision, passes', `${TP} ∕ (${TP} + ${FP})`, m.precision)}${row('recall, good answers', `${TP} ∕ (${TP} + ${FN})`, m.recall)}${row('F1', `2·${TP} ∕ (2·${TP} + ${FP} + ${FN})`, m.f1)}${row('precision, fails', `${TN} ∕ (${TN} + ${FN})`, m.failPrecision)}${row('recall, bad answers', `${TN} ∕ (${TN} + ${FP})`, m.failRecall)}</table>`,
+      `<p>κ for this same judge at every true pass rate. TPR and TNR never change along the curve.</p><svg viewBox="0 0 500 162" role="img" aria-label="Kappa against true pass rate. It falls towards zero at both ends.">`
+      + line(40, 130, 480, 130, 'ax') + line(40, 20, 480, 20, 'gl') + line(40, 75, 480, 75, 'gl') + text(34, 24, '1', 's', 'end') + text(34, 79, '0.5', 's', 'end') + text(34, 134, '0', 's', 'end')
+      + path('M' + curve(v => [X(v), Y(k(v))], 0, 1, 100), 'jl') + line(X(s.p), 20, X(s.p), 130, 'truth') + disc(X(s.p), Y(k(s.p)), 4.5, 'jf')
+      + text(clamp(X(s.p), 105, 415), 14, `long-run κ = ${r2(k(s.p))} at ${pc(s.p, 0)}`, 'w', 'middle') + text(40, 148, '0%', 's') + text(260, 148, 'true pass rate', 's', 'middle') + text(480, 148, '100%', 's', 'end')
+      + '</svg><p class="note">When nearly everything is good, chance agreement is already high and κ sinks, even for a judge you would keep. Report it next to TPR and TNR, not in place of them.</p>'];
+  },
+  4: (s, R) => {
+    const j = R.judge, e = R.fixed, k = s.m / 2, all = redraws(s, 7, 2000), runs = all.slice(0, 100), hits = key => pc(all.filter(r => r[key]).length / all.length);
+    // both strips share one scale, cut to the range the intervals cover
+    const ends = runs.flatMap(r => [r.raw.lo, r.raw.hi, r.fix.lo, r.fix.hi]), y0 = clamp(Math.min(...ends, s.p) - 0.02), y1 = clamp(Math.max(...ends, s.p) + 0.02);
+    const strip = (top, key, hit) => {
+      const Y = v => top + 76 * (y1 - v) / (y1 - y0);
+      return line(40, top, 520, top, 'gl') + line(40, top + 76, 520, top + 76, 'gl') + text(34, top + 5, pc(y1, 0), 's', 'end') + text(34, top + 79, pc(y0, 0), 's', 'end')
+        + runs.map((r, i) => line(44 + 4.77 * i, Y(r[key].lo), 44 + 4.77 * i, Y(r[key].hi) - 0.5, r[hit] ? 'jl' : 'miss', r[hit] ? 'style="stroke-width:1.5"' : '')).join('')
+        + line(40, Y(s.p), 520, Y(s.p), 'truth');
+    };
+    const terms = e.ok && `<table><tr><th>source</th><th>variance</th><th>share</th></tr>${[[`${int(s.n)} eval items`, 0], ['TPR', 1], ['TNR', 2]].map(([name, i]) => `<tr><th>${name}</th><td>${(e.parts[i] < 1e-12 ? 0 : 1e4 * e.parts[i]).toFixed(2)} × 10<sup>−4</sup></td><td>${pc(e.parts[i] / (e.parts[0] + e.parts[1] + e.parts[2]), 0)}</td></tr>`).join('')}</table>`;
+    return ['Bias correction', (s.cal ? M(`TPR = ${num(j.tpr * k, 0)} of ${k} good labels = ${num(j.tpr, 3)}, &nbsp;TNR = ${num(j.tnr * k, 0)} of ${k} bad labels = ${num(j.tnr, 3)}`) : M(`TPR = ${num(j.tpr, 2)} and TNR = ${num(j.tnr, 2)}, taken as exact`))
+      + (e.ok ? M(`p̂ = (${num(R.xA / s.n, 3)} + ${num(j.tnr, 3)} − 1) ∕ ${num(e.J, 3)} = <b>${pc(e.free)}</b>`) + terms
+        + M(`half-width = 1.96 × ${root('sum of variances')} ∕ J = <b>±${num(100 * e.half)} points</b>`)
+        + `<p class="note">Rates are smoothed towards 50% and the centre is shifted slightly, following Lang and Reiczigel (2014). The result: ${iv(e)}.</p>`
+        : `<p><b class="no">J = ${num(e.J, 2)}.</b> Dividing by zero or less gives no estimate, so the page reports the whole range, 0–100%.</p>`),
+      `<p>Run the whole thing 2,000 times, with ${s.cal ? 'new items and new labels' : 'new items'} each time. The first 100 runs are drawn, one stroke each.</p><svg viewBox="0 0 520 226" role="img" aria-label="The raw interval holds the truth in ${hits('rawHit')} of 2,000 reruns, the corrected interval in ${hits('fixHit')}.">`
+      + text(0, 12, `raw interval: holds the truth in ${hits('rawHit')} of runs`, 'w') + strip(20, 'raw', 'rawHit')
+      + text(0, 122, `corrected interval: holds the truth in ${hits('fixHit')} of runs`, 'w') + strip(130, 'fix', 'fixHit')
+      + '</svg><p class="note">Dotted line: the truth. Thick red strokes miss it.</p>'];
+  },
+  5: (s, R) => {
+    const a = R.oracle, b = R.noisy, t = R.test, g = R.gate, L = R.lift, row = (name, x, y) => `<tr><th>${name}</th><td>${x}</td><td>${y}</td></tr>`;
+    const flip = nFor80(pObs(R.pA, s.tnr, s.tpr), pObs(R.pB, s.tnr, s.tpr));
+    return ['Ship gate', `<table><tr><th></th><th>perfect judge</th><th>your judge</th></tr>${row('A passes', pc(R.pA), pc(R.qA))}${row('B passes', pc(R.pB), pc(R.qB))}${row('lift it sees', sg(a.d), sg(b.d))}${row('SE<sub>0</sub>, if there were no lift', num(100 * a.s0, 2), num(100 * b.s0, 2))}${row('SE<sub>1</sub>, at this lift', num(100 * a.s1, 2), num(100 * b.s1, 2))}${row('power', `<b>${pc(a.power)}</b>`, `<b>${pc(b.power)}</b>`)}${row('N for 80% power', int(a.n80), int(b.n80))}</table>`
+      + M(`power = Φ((|lift| − 1.96·SE<sub>0</sub>) ∕ SE<sub>1</sub>) + far tail`) + `<p class="note">Counting every possible pair of scores instead: the test calls B better in ${pc(g.up)} of runs and worse in ${pc(g.down)}.</p>`,
+      M(`this run: z = ${num(100 * t.d)} ∕ ${num(100 * t.se, 2)} = ${num(t.z, 2)}, &nbsp;${pv(t.p)}`)
+      + (L ? `<p>Corrected lift: <b>${sg(L.d)} points</b>, 95% interval ${sg(L.lo)} to ${sg(L.hi)}. The correction divides the lift and its noise by the same J, so the p-value stays where it was.</p>` : '<p>No corrected lift: this judge cannot be inverted.</p>')
+      + (Math.abs(a.d) < EPS || s.tpr === s.tnr || b.n80 === Infinity ? '' : `<p>Same J, other way round: with TPR ${pc(s.tnr, 0)} and TNR ${pc(s.tpr, 0)} you would need <b>${int(flip)}</b> items instead of ${int(b.n80)}. J sets how far the lift shrinks. Where your scores sit between 0 and 100% sets the noise.</p>`)];
+  }
+};
+function drawer(s, R) {
+  if (!openStage) return;
+  const [name, left, right] = DRAWER[openStage](s, R);
+  put('drawer', `<div class="row" style="justify-content:space-between"><h2>${openStage}. ${name}: the math with the numbers on screen</h2><button class="btn" type="button" data-stage="${openStage}">Close</button></div><div class="two"><div>${left}</div><div>${right}</div></div>`);
+}
+
+/* ---------- tooltips: the value, then what it means ---------- */
+const local = (e, id) => { const b = $(id).getBoundingClientRect(); return (e.clientX - b.left) * $(id).viewBox.baseVal.width / b.width; };
+const cellTip = k => () => [`${int(R.cells[k])} of ${int(shown.n)} items`, `${k}, ${CELL[k][0]}: ${CELL[k][1]}. Long-run share ${pc(R.expected[k])}.`];
+const partTip = i => () => [`${R.live.ok ? pc(R.live.parts[i] / (R.live.parts[0] + R.live.parts[1] + R.live.parts[2]), 0) : 'No'} of the variance`,
+  i ? (S.rg ? (S.cal ? `comes from measuring ${i === 1 ? 'TPR' : 'TNR'} on ${shown.m / 2} ${i === 1 ? 'good' : 'bad'} examples. Only more labels shrink it.` : 'because you told the page this rate is exact.') : 'because the correction is off and the rate is ignored.')
+    : `comes from grading only ${int(shown.n)} items. More items shrink it.`];
+const TIPS = {
+  TP: cellTip('TP'), FN: cellTip('FN'), FP: cellTip('FP'), TN: cellTip('TN'),
+  part0: partTip(0), part1: partTip(1), part2: partTip(2),
+  good: () => [`${pc(shown.p, 0)} good`, 'The true pass rate, the number you are after.'],
+  bad: () => [`${pc(1 - shown.p, 0)} bad`, 'Answers a careful human would reject.'],
+  pass: () => [`${pc(R.qA)} pass on average`, `${int(R.xA)} of ${int(shown.n)} in this run. Good answers that survived (TP) plus bad ones that slipped by (FP).`],
+  fail: () => [`${pc(1 - R.qA)} fail on average`, `${int(shown.n - R.xA)} of ${int(shown.n)} in this run. Bad answers caught (TN) plus good ones rejected (FN).`],
+  tpr: () => [`TPR ${pc(shown.tpr, 0)}`, `Of the good answers, the judge passes this share. The other ${pc(1 - shown.tpr, 0)} become false negatives.`],
+  tnr: () => [`TNR ${pc(shown.tnr, 0)}`, `Of the bad answers, the judge fails this share. The other ${pc(1 - shown.tnr, 0)} slip through as false positives.`],
+  kappa: () => [`κ = ${r2(R.m.kappa)}`, R.m.kappa === null ? 'Undefined: every item has the same verdict and the same truth.' : `Judge and truth agree on ${pc(R.m.po)} of items. Chance alone would give ${pc(R.m.pe)}. κ is how much of the gap between chance and 100% the judge covers.`],
+  prec: () => [`Precision ${r2(R.m.precision)}`, `Of the ${int(R.xA)} items the judge passed, ${int(R.cells.TP)} are really good.`],
+  rec: () => [`Recall ${r2(R.m.recall)}`, `Of the ${int(R.cells.TP + R.cells.FN)} good items, the judge passed ${int(R.cells.TP)}. This is TPR as this run happened to see it.`],
+  f1: () => [`F1 ${r2(R.m.f1)}`, 'Harmonic mean of precision and recall. It never counts TN, so it looks kind when most answers are good.'],
+  item: e => pickItem(e && e.clientX !== undefined ? (() => {
+    const x = local(e, 'gB'), b = $('gB').getBoundingClientRect(), y = (e.clientY - b.top) * 330 / b.width - GRID_Y;
+    return Math.floor(y / grid.size) * grid.cols + Math.min(grid.cols - 1, Math.floor(x / grid.size));
+  })() : grid.at),
+  diag: () => ['Perfect judge', 'Its score equals the true pass rate. With the correction off, this is the line you are reading from.'],
+  line: e => {
+    const v = e && e.clientX !== undefined ? clamp((local(e, 'gC') - 34) / 254) : shown.p;
+    return [`${pc(v, 0)} true reads as ${pc(judgeAt(v, R.judge))}`, `Your judge’s line runs from ${pc(judgeAt(0, R.judge))} when nothing is good to ${pc(judgeAt(1, R.judge))} when everything is. Slope J = ${r2(youden(R.judge.tpr, R.judge.tnr))}.`];
+  },
+  band: () => [`What ${shown.m} labels leave open`, 'The judge’s real line sits somewhere in this band, 95% of the time.'],
+  noise: () => ['Eval-set noise', `${int(shown.n)} items pin the judge’s score down to about ±${num(100 * Z * Math.sqrt(R.xA / shown.n * (1 - R.xA / shown.n) / shown.n))} points.`],
+  reading: () => [`Score ${pc(R.xA / shown.n)}`, 'Go across to the line in use, then down to the axis.'],
+  est: () => R.live.ok ? [pc(R.live.est), `${S.rg ? 'Corrected' : 'Uncorrected'} estimate, 95% interval ${iv(R.live)}.`] : ['No estimate', 'The interval is the whole range, 0–100%.'],
+  truth: () => [`Truth ${pc(shown.p, 0)}`, 'Only a simulation knows this line.'],
+  bar: () => [`Release bar ${pc(shown.bar, 0)}`, 'A ships when its estimate reaches this.'],
+  bellO: () => [`${pc(R.oracle.power)} power`, `A perfect judge sees the full ${sg(R.oracle.d)} points. The solid part of the bell is the share of reruns that clear the noise band.`],
+  bellJ: () => [`${pc(R.noisy.power)} power`, `Your judge sees ${sg(R.noisy.d)} points. The solid part of the bell is the share of reruns that clear the noise band.`],
+  shrink: () => [`${sg(R.oracle.d)} becomes ${sg(R.noisy.d)}`, `Every lift is multiplied by J = TPR + TNR − 1 = ${r2(R.J)}.`],
+  run: () => [`This run: ${sg(R.test.d)} points`, `A passes ${int(R.xA)}, B passes ${int(R.xB)} of ${int(shown.n)}. Two-proportion z-test: ${pv(R.test.p)}.`],
+  curve: e => {
+    const n = e && e.clientX !== undefined ? Math.round(10 ** clamp((local(e, 'gD') - 34) / 74 + 1, 1, 5)) : shown.n;
+    return [`N = ${int(n)} per system`, `Your judge finds the lift in ${pc(power(R.qA, R.qB, n))} of runs, a perfect judge in ${pc(power(R.pA, R.pB, n))}.`];
+  },
+  cut: () => [`Cut at ±${num(100 * R.pos, 0)} points`, 'A lean has to beat the slot bonus before it becomes a win. Swap the order and the bonus changes sides.'],
+  winA: () => [`A wins ${int(S.swap ? R.pairs.A : shown.n - R.pairs.oneB)}`, S.swap ? 'The judge picks A whichever slot it is in.' : 'One pass, A in slot 1.'],
+  winB: () => [`B wins ${int(S.swap ? R.pairs.B : R.pairs.oneB)}`, S.swap ? 'The judge picks B whichever slot it is in.' : 'One pass, B in slot 2.'],
+  flip: () => [`${int(R.pairs.flip)} pairs flip`, 'The judge picks whichever answer is in slot 1. The slot decided, so call it a tie.'],
+  fair: () => [pc(R.pairFair), `With no bias, B’s net win margin is J × lift = ${num(100 * R.J * (R.pB - R.pA))} points.`],
+  one: () => [`${pc(R.one.rate)}, interval ${iv(R.one)}`, `${pv(R.one.p)} on a sign test. Long-run average ${pc(R.pairExp.one)}.`],
+  swap: () => [`${pc(R.swap.rate)}, interval ${iv(R.swap)}`, `Flips count as half a win each. ${pv(R.swap.p)} on a sign test. Long-run average ${pc(R.pairExp.swap)}.`]
+};
+
+/* ---------- scenes ---------- */
+const act = (patch, t) => `<button class="act" type="button" data-set='${JSON.stringify(patch)}'>${t}</button>`;
+const STORY = [
+  r => `A is right 92% of the time, but the judge scores it <b>${pc(r.raw.est)}</b> on 400 items, so an 85% bar blocks a good release. ${act({ rg: true, m: 200 }, 'Turn on the correction')} and the estimate moves back to the truth. Then ${act({ rg: true, m: 20 }, 'calibrate on 20 labels instead of 200')} and the error bar swallows the answer.`,
+  r => `Only 35% of answers are good, but this judge passes 40% of the bad ones, so the score reads <b>${pc(r.raw.est)}</b> and clears a 50% bar. ${act({ n: 2000, rg: false }, 'Grade 2,000 items')} and the error bar tightens around the wrong number. ${act({ rg: true }, 'Turn on the correction')} and it moves to the right one.`,
+  r => `B really is 8 points better, but with 25 items per system the test finds that in only <b>${pc(r.noisy.power)}</b> of runs. Now ${act({ delta: -0.08, n: 25 }, 'make B 8 points worse')}: “ship it if B scores higher” ships the regression in ${most(evaluate({ ...PRESETS[2], delta: -0.08 }, D).gate.higher)} of runs. To find the lift 80% of the time you need ${act({ delta: 0.08, n: r.noisy.n80 }, `${int(r.noisy.n80)} items per system`)}.`,
+  r => `A judge at 94/93, 300 human labels, 400 items, correction on. The estimate lands close to the truth and an 8-point lift is found in <b>${pc(r.noisy.power, 0)}</b> of runs. ${act({ tpr: 0.85, tnr: 0.8 }, 'Swap in the judge from scene 1')} and the same gate finds it in ${pc(evaluate({ ...PRESETS[3], tpr: 0.85, tnr: 0.8 }, D).noisy.power, 0)}.`,
+  r => `B is 15 points better, yet it wins only <b>${pc(r.one.rate)}</b> of single-pass comparisons, because A always sits in slot 1 and slot 1 is worth 18 points. ${act({ swap: true }, 'Ask in both orders')} and B comes out ahead. Then ${act({ swap: true, delta: 0, verbOn: true }, 'make the two equally good and B longer')}: the swap reports a winner anyway.`
+];
+function pickScene(i) {
+  scene = i;
+  go({ ...PRESETS[i], seed: SEED });
+  put('story', STORY[i](evaluate(PRESETS[i], D)));
+  // Scene 5 lives in the side lane, so its story goes there too.
+  if (i === 4) { $('pair').firstElementChild.after($('story')); $('pair').scrollIntoView(); }
+  else if ($('story').parentElement === $('pair')) $('scenes').after($('story'));
+}
+
+/* ---------- drawing ---------- */
+const FLIPS5 = pc(evaluate(PRESETS[4], drawItems(SEED)).pairs.flip / PRESETS[4].n, 0);   // quoted in the text next to MT-Bench
+const put = (id, html) => { if (put[id] !== html) put[id] = $(id).innerHTML = html; };
+const PANELS = { gA: panelA, gB: panelB, gC: panelC, gD: panelD, gP: panelP, gW: panelW };
+function draw(done) {
+  const s = shown;
+  R = evaluate(s, D);
+  // One estimate that slides between raw and corrected, and between exact and measured rates.
+  const cal = calibrate(D.good, D.bad, s.m, s.tpr, s.tnr), rate = (exact, seen) => lerp(1, lerp(exact, seen, s.calMix), s.mix);
+  R.live = estimate(R.xA / s.n, rate(s.tpr, cal.tpr), rate(s.tnr, cal.tnr), s.n, 1 / (s.mix * s.calMix / cal.k + 1 / KNOWN));
+  for (const id in PANELS) {
+    const [svg, label] = PANELS[id](s, R);
+    put(id, svg);
+    $(id).setAttribute('aria-label', label);
+  }
+  headlines(s, R);
+  put('checks', gates(s, R));
+  put('capP', `${int(s.n)} pairs, sorted by how far the judge leans towards B`);
+  if (done) put('pairSay', pairSentence(s, R));
+  const dead = R.J <= EPS, blind = S.rg && !R.fixed.ok;
+  $('alarm').hidden = !dead && !blind;
+  put('alarm', dead ? `<b>Uninformative judge</b>TPR + TNR = ${num(s.tpr + s.tnr, 2)}. It passes good and bad answers equally often, so its line is flat: every true pass rate gives the same score. The correction would divide by zero.`
+    : blind ? `<b>Uninformative judge, as far as your labels can tell</b>On ${s.m} labels TPR + TNR measures ${num(R.judge.tpr + R.judge.tnr, 2)}. A judge needs more than 1 before its score can be traced back. Label more examples.` : '');
+  const live = { p: pc(s.p, 0), q: pc(R.qA), miss: pc(1 - s.tpr, 0), slip: pc(1 - s.tnr, 0), J: r2(R.J), flips5: FLIPS5 };
+  for (const e of document.querySelectorAll('[data-v]')) e.textContent = live[e.dataset.v];
+  drawer(s, R);
+}
+function sync() {
+  for (const i of document.querySelectorAll('[data-k]')) {
+    const k = i.dataset.k;
+    if (i.type === 'checkbox') { i.checked = S[k]; continue; }
+    i.value = toSlider(k, S[k]);
+    $('o-' + k).textContent = shownValue(k);
+    i.setAttribute('aria-valuetext', shownValue(k));
+  }
+  document.querySelectorAll('.scene').forEach((b, i) => b.setAttribute('aria-pressed', i === scene));
+  put('seed', `sample #${S.seed}`);
+}
+
+/* ---------- wiring ---------- */
+for (const box of document.querySelectorAll('[data-ctl]')) box.insertAdjacentHTML('afterbegin', box.dataset.ctl.split(' ').map(k => typeof CTL[k] === 'string'
+  ? `<label class="sw"><input type="checkbox" role="switch" data-k="${k}">${CTL[k]}</label>`
+  : `<label class="sl"><span>${CTL[k][0]}</span><output id="o-${k}" aria-live="off"></output><input type="range" data-k="${k}" min="${CTL[k][1]}" max="${CTL[k][2]}" step="${CTL[k][3] || 1}"></label>`).join(''));
+$('scenes').innerHTML = PRESETS.map((s, i) => `<button class="scene" type="button" data-scene="${i}"><b>${i + 1}</b>${s.name}</button>`).join('');
+
+const WAKES = { pos: 'posOn', verb: 'verbOn', m: 'cal' };   // moving one of these sliders switches its effect on
+document.addEventListener('input', e => {
+  const k = e.target.dataset.k;
+  if (!k) return;
+  if (e.target.type === 'checkbox') go({ [k]: e.target.checked });
+  else go({ [k]: fromSlider(k, e.target.value), ...(WAKES[k] && { [WAKES[k]]: true }) }, 0);
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.scene) pickScene(+b.dataset.scene);
+  if (b.dataset.set) go(JSON.parse(b.dataset.set));
+  if (b.dataset.stage) {
+    openStage = openStage === +b.dataset.stage ? 0 : +b.dataset.stage;
+    for (const h of document.querySelectorAll('.head')) h.setAttribute('aria-expanded', +h.dataset.stage === openStage);
+    $('drawer').hidden = !openStage;
+    drawer(shown, R);
+    if (openStage) $('drawer').scrollIntoView({ block: 'nearest' });
+    else document.querySelector(`.head[data-stage="${b.dataset.stage}"]`).focus();
+  }
+});
+$('redraw').onclick = () => go({ seed: S.seed + 1 }, 0);
+const THEMES = { 'light dark': 'auto', light: 'light', dark: 'dark' };
+$('theme').onclick = () => {
+  const names = Object.keys(THEMES), root = document.documentElement.style;
+  root.colorScheme = names[(names.indexOf(root.colorScheme || 'light dark') + 1) % 3];
+  $('theme').textContent = 'Theme: ' + THEMES[root.colorScheme];
+};
+
+// One tooltip and one highlight for the whole page, driven by data-tip and data-lit.
+const tip = $('tip');
+function hideTip() {
+  tip.hidden = true;
+  $('ring').setAttribute('visibility', 'hidden');
+  delete document.body.dataset.hot;
+}
+function inspect(e, x, y) {
+  const lit = e.target.closest?.('main [data-lit]'), t = e.target.closest?.('[data-tip]');   // main: body carries data-lit too
+  lit ? document.body.dataset.lit = lit.dataset.lit : delete document.body.dataset.lit;
+  hideTip();
+  if (!t) return;
+  const [head, body] = TIPS[t.dataset.tip](e);
+  tip.innerHTML = `<b>${head}</b> ${body}`;
+  tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = clamp(x + 14, 6, innerWidth - w - 6) + 'px';
+  tip.style.top = (y + 18 + h > innerHeight ? Math.max(6, y - h - 12) : y + 18) + 'px';
+}
+for (const type of ['pointermove', 'pointerdown']) document.addEventListener(type, e => inspect(e, e.clientX, e.clientY));
+document.addEventListener('focusin', e => {
+  if (!e.target.matches(':focus-visible')) return;
+  const b = e.target.getBoundingClientRect();
+  inspect(e, b.left, b.bottom - 10);
+});
+document.addEventListener('focusout', hideTip);
+document.addEventListener('scroll', hideTip, { passive: true });
+document.documentElement.addEventListener('pointerleave', e => e.pointerType === 'mouse' && inspect(e, 0, 0));   // touch fires this on lift
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') return hideTip();
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -grid.cols, ArrowDown: grid.cols }[e.key];
+  if (e.target.id !== 'dots' || !step) return;
+  e.preventDefault();
+  if (grid.at + step >= 0 && grid.at + step < grid.n) grid.at += step;
+  const b = $('gB').getBoundingClientRect(), k = b.width / 330;
+  inspect(e, b.left + (grid.at % grid.cols) * grid.size * k, b.top + (GRID_Y + Math.floor(grid.at / grid.cols) * grid.size) * k);
+  e.target.setAttribute('aria-label', tip.textContent);
+});
+
+sync();
+draw(true);
+put('story', STORY[0](evaluate(PRESETS[0], D)));
+setTimeout(() => {
+  const { fails, count } = selftest();
+  if (fails.length) console.error('SELFTEST FAIL', fails); else console.log(`SELFTEST PASS (${count} checks)`);
+  $('status').textContent = fails.length ? `Self-test: ${fails.length} of ${count} checks failed: ${fails.join('; ')}` : `Self-test: all ${count} checks passed on load. Everything on this page is computed here, with no network requests.`;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Engineering Systems — Interactive Explorables</title>
+<meta name="description" content="Four interactive explorables by Ravi Teja Gandham: hybrid retrieval and reranking, LLM judge calibration, LLM inference and the KV cache, and the economics of fine-tuning. Every page computes live in the browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 1h6v6H1z' fill='%23e05a12'/%3E%3Cpath d='M9 1h6v6H9z' fill='%23009a80'/%3E%3Cpath d='M1 9h6v6H1z' fill='%232370cd'/%3E%3Cpath d='M9 9h6v6H9z' fill='%238a929c'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f5f6f8, #0d0f12);
+  --surface: light-dark(#ffffff, #14171c);
+  --ink: light-dark(#14171c, #eceff2);
+  --ink2: light-dark(#59616b, #9aa3ad);
+  --line: light-dark(#e1e4e8, #2a2f37);
+  --axis: light-dark(#b4bbc4, #4e5661);
+  --orange: light-dark(#e05a12, #e76624);
+  --blue: light-dark(#2370cd, #338ced);
+  --teal: light-dark(#009a80, #00a888);
+  --head: "DIN Alternate", Bahnschrift, "Roboto Condensed", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { max-width: 1080px; margin: 0 auto; padding: 28px 20px 48px; background: var(--page); color: var(--ink); font: 15px/1.55 system-ui, "Segoe UI", Roboto, sans-serif; }
+h1, h2 { margin: 0; font-family: var(--head); font-weight: 600; line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 32px; }
+h2 { font-size: 19px; }
+p, dl, dd { margin: 0; }
+p { text-wrap: pretty; }
+code { font: .92em ui-monospace, "Cascadia Code", Consolas, monospace; }
+a { color: inherit; text-underline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+header { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: flex-start; margin-bottom: 24px; }
+header > div { flex: 1 1 320px; }
+header p { margin-top: 8px; }
+.by a { margin-left: 14px; }
+.small { font-size: 13.5px; color: var(--ink2); }
+#theme { padding: 5px 12px; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; color: inherit; font: inherit; font-size: 14px; cursor: pointer; }
+#theme:hover { border-color: var(--ink); }
+
+/* Subgrid keeps titles, text, controls, invariants and links level across a row of cards. */
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 20px; }
+article { position: relative; display: grid; grid-row: span 6; grid-template-rows: subgrid; row-gap: 12px; padding: 18px 20px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+dl { display: grid; grid-row: span 2; grid-template: subgrid / auto 1fr; gap: 6px 14px; align-items: baseline; font-size: 13.5px; color: var(--ink2); }
+dt { font-family: var(--head); font-weight: 600; color: var(--ink); }
+.go { justify-self: start; padding: 5px 12px; border: 1px solid var(--axis); border-radius: 6px; font-weight: 600; text-decoration: none; }
+.go::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }  /* the whole card is the link's target */
+.go:focus-visible { outline: none; }
+.go:focus-visible::after { outline: 2px solid var(--ink); outline-offset: 2px; }
+article:hover { border-color: var(--axis); }
+article:hover .go { background: var(--ink); border-color: var(--ink); color: var(--page); }
+
+svg { display: block; width: 100%; max-width: 480px; overflow: visible; }
+svg path { fill: none; stroke: currentColor; stroke-width: 2.5; }
+svg circle { fill: currentColor; stroke: var(--surface); stroke-width: 2; }
+svg text { font-size: 13px; fill: var(--ink2); }
+svg .end { text-anchor: end; }
+svg .axis { color: var(--axis); stroke-width: 1; }
+svg .thin { stroke-width: 1; }
+svg .dash { color: var(--ink2); stroke-width: 1.5; stroke-dasharray: 5 4; }
+svg .dim { opacity: .35; stroke-width: 1.5; }
+svg .docs { color: var(--line); stroke-width: 88; stroke-dasharray: 11 10; }  /* one dash per document */
+svg .hit { fill: var(--ink); stroke: none; }
+svg .mark { fill: var(--surface); stroke: none; }
+.orange { color: var(--orange); }
+.blue { color: var(--blue); }
+.teal { color: var(--teal); }
+@media (max-width: 440px) { h1 { font-size: 28px; } svg text { font-size: 16px; } }
+</style>
+<noscript><style>#theme { display: none; }</style></noscript>
+</head>
+<body>
+<header>
+  <div>
+    <h1>AI Engineering Systems&nbsp;— Interactive Explorables</h1>
+    <p class="by">by Ravi Teja Gandham <a href="https://in.linkedin.com/in/ravi-teja-17513a15">LinkedIn</a> <a href="https://github.com/teja788">GitHub</a></p>
+    <p>Four mechanisms behind production AI systems, each on a page you can take apart. Move a control and the numbers recompute live.</p>
+    <p class="small">Each page is one HTML file with no dependencies and no network requests. On load it checks its own invariants and logs <code>SELFTEST PASS</code> to the console.</p>
+  </div>
+  <button id="theme" type="button">Dark mode</button>
+</header>
+
+<!-- The figures are drawn from each page's own numbers; the comment above each one says which. -->
+<main>
+<article>
+  <!-- Page 01, query 3 as engineer: top six of BM25, RRF (k 60, α 0.5) and dense search. The marked rows are the two graded answers. -->
+  <svg viewBox="0 0 430 150" aria-hidden="true">
+    <text y="12">BM25</text><text x="171" y="12">fused</text><text x="342" y="12">dense</text>
+    <g class="orange">
+      <path class="dim" d="M88 48.5C130 48.5 130 69.5 171 69.5M88 69.5C130 69.5 130 111.5 171 111.5M88 90.5C130 90.5 130 132.5 171 132.5M88 111.5C130 111.5 130 90.5 171 90.5"/>
+      <path d="M88 27.5H171M88 132.5C130 132.5 130 48.5 171 48.5"/>
+    </g>
+    <g class="blue">
+      <path class="dim" d="M342 48.5C300 48.5 300 90.5 259 90.5M342 90.5C300 90.5 300 111.5 259 111.5M342 111.5C300 111.5 300 69.5 259 69.5"/>
+      <path d="M342 27.5C300 27.5 300 48.5 259 48.5M342 69.5C300 69.5 300 27.5 259 27.5"/>
+    </g>
+    <path class="docs" d="M44 22V138M215 22V138M386 22V138"/>
+    <path class="hit" d="M0 22h88v11H0zM0 127h88v11H0zM171 22h88v11h-88zM171 43h88v11h-88zM342 22h88v11h-88zM342 64h88v11h-88z"/>
+    <path class="mark" d="M5 27.5l4-4 4 4-4 4zM5 132.5l4-4 4 4-4 4zM176 27.5l4-4 4 4-4 4zM176 48.5l4-4 4 4-4 4zM347 27.5l4-4 4 4-4 4zM347 69.5l4-4 4 4-4 4z"/>
+  </svg>
+  <h2>Hybrid retrieval, reranking and permission-aware RAG</h2>
+  <p>BM25 and dense search each put a different right answer (◆) first. Rank fusion lifts both to the top, a reranker reorders the best few, and an ACL filter decides what this user may see.</p>
+  <dl>
+    <dt>Controls</dt><dd>BM25 k₁ and b, RRF&nbsp;k, dense share&nbsp;α, rerank depth&nbsp;M, user role, ACL filter (none, post or pre)</dd>
+    <dt>Invariant</dt><dd>With a filter on, no result is ever a document the user can’t read.</dd>
+  </dl>
+  <a class="go" href="01-hybrid-retrieval-reranking.html">Launch the retrieval pipeline</a>
+</article>
+
+<article>
+  <!-- Page 02, scene 1: judge = p·TPR + (1 − p)(1 − TNR) with TPR 85%, TNR 80%, marked at p = 92%. -->
+  <svg viewBox="0 0 430 150" aria-hidden="true">
+    <path class="axis" d="M1 18V130H429"/>
+    <path class="dash" d="M1 130 429 22"/>
+    <path class="thin" d="M1 43.8H394.8V130"/>
+    <g class="teal"><path d="M1 108.4 429 38.2"/><circle cx="394.8" cy="43.8" r="5.5"/></g>
+    <text x="8" y="37">judge says 79.8%</text>
+    <text x="8" y="88">this judge</text>
+    <text x="226" y="98">perfect judge</text>
+    <text class="end" x="388" y="123">really 92%</text>
+    <text y="11">judge’s pass rate</text><text class="end" x="429" y="146">true pass rate</text>
+  </svg>
+  <h2>LLM-as-a-judge calibration</h2>
+  <p>This judge scores a 92% system at 79.8%. Rogan–Gladen reads the judge’s line backwards to recover the truth, and a ship gate shows how many eval items it takes to detect a real lift.</p>
+  <dl>
+    <dt>Controls</dt><dd>true pass rate, judge TPR and TNR, eval items&nbsp;N, human labels&nbsp;m, lift of B over A, bias correction, AB/BA swap</dd>
+    <dt>Invariant</dt><dd>Correcting the expected judge score returns the true pass rate whenever TPR + TNR &gt; 1.</dd>
+  </dl>
+  <a class="go" href="02-llm-eval-judge-calibration.html">Launch the judge simulator</a>
+</article>
+
+<article>
+  <!-- Page 03, scenario 3 (32B in FP8 on an H100, 3,000 + 400 tokens), log-log. Decode at batch 1 and at the largest batch that fits. -->
+  <svg viewBox="0 0 430 150" aria-hidden="true">
+    <path class="axis" d="M1 18V130H429"/>
+    <path class="dash" d="M1 116.8 287.2 28.5H429"/>
+    <g class="blue"><path d="M34.9 106.3 180 61.6"/><circle cx="34.9" cy="106.3" r="5.5"/><circle cx="180" cy="61.6" r="5.5"/></g>
+    <g class="orange"><circle cx="405.5" cy="28.5" r="5.5"/></g>
+    <text class="end" x="429" y="20">compute limit</text><text class="end" x="148" y="60">bandwidth limit</text>
+    <text x="46" y="119">decode, batch 1</text>
+    <text x="190" y="74">KV cache fills the card</text>
+    <text class="end" x="429" y="49">prefill</text>
+    <text y="11">FLOP/s</text><text class="end" x="429" y="146">FLOPs per byte read</text>
+  </svg>
+  <h2>LLM inference physics</h2>
+  <p>Prefill runs into the compute limit. Decode is held back by memory bandwidth, and climbs the roofline as the batch grows until the KV cache fills the card.</p>
+  <dl>
+    <dt>Controls</dt><dd>model and GPU, prompt and output tokens, batch size, GQA or MHA, PagedAttention, prefix cache, weight and KV precision</dd>
+    <dt>Invariant</dt><dd>Switching GQA to MHA multiplies the KV cache by exactly query heads ÷ KV heads.</dd>
+  </dl>
+  <a class="go" href="03-llm-inference-kv-cache.html">Launch the inference simulator</a>
+</article>
+
+<article>
+  <!-- Page 04, default workload: monthly cost, $0 to $24k, against 0 to 1.5M requests a month. -->
+  <svg viewBox="0 0 430 150" aria-hidden="true">
+    <path class="axis" d="M1 18V130H429"/>
+    <path class="thin" d="M173.7 75.5V130"/>
+    <g class="teal"><path stroke-dasharray="8 4" d="M1 130 429 56.6"/></g>
+    <g class="blue"><path d="M1 130 343.4 22"/></g>
+    <g class="orange"><path d="M1 75.5H429"/><circle cx="173.7" cy="75.5" r="5.5"/></g>
+    <text x="8" y="68">distilled 8B</text>
+    <text class="end" x="318" y="26">frontier API</text>
+    <text class="end" x="429" y="50">with caching</text>
+    <text x="181" y="124"><tspan font-style="italic">V</tspan>*</text>
+    <text y="11">$ per month</text><text class="end" x="429" y="146">requests per month</text>
+  </svg>
+  <h2>The adaptation ladder</h2>
+  <p>Prompt a frontier model, cache the prompt, add RAG, or distill a small model you host. The page sizes the LoRA training run and solves for <i>V</i>*, the monthly volume where hosting your own gets cheaper.</p>
+  <dl>
+    <dt>Controls</dt><dd>requests per month, prompt and output tokens, GPU price, LoRA rank&nbsp;r, adapted modules, full FT, LoRA or QLoRA, checkpointing</dd>
+    <dt>Invariant</dt><dd>At <i>V</i>*, the API bill and the self-hosted bill agree within 1%.</dd>
+  </dl>
+  <a class="go" href="04-finetuning-distillation-frontier.html">Launch the break-even simulator</a>
+</article>
+</main>
+
+<script>
+const root = document.documentElement, button = document.getElementById('theme'), system = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => root.style.colorScheme ? root.style.colorScheme === 'dark' : system.matches;
+const label = () => { button.textContent = isDark() ? 'Light mode' : 'Dark mode'; };
+button.addEventListener('click', () => { root.style.colorScheme = isDark() ? 'light' : 'dark'; label(); });
+system.addEventListener('change', label);
+label();
+</script>
+</body>
+</html>

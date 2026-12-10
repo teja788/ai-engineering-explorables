@@ -1,0 +1,1624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybrid retrieval, reranking and permission-aware RAG</title>
+<meta name="description" content="An interactive explainer: follow a document through BM25, dense retrieval, reciprocal rank fusion, a cross-encoder reranker and an ACL filter, with every score computed live in the browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 4C8 4 8 12 15 12' stroke='%23f47230' stroke-width='3' fill='none'/%3E%3Cpath d='M1 12C8 12 8 4 15 4' stroke='%23257de0' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f5f6f8, #0d0f12);
+  --surface: light-dark(#ffffff, #14171c);
+  --ink: light-dark(#14171c, #eceff2);
+  --ink2: light-dark(#59616b, #9aa3ad);
+  --line: light-dark(#e1e4e8, #2a2f37);
+  --axis: light-dark(#b4bbc4, #4e5661);
+  --tint: light-dark(#eef0f3, #1d2127);
+  --bm25: light-dark(#f47230, #e76624);
+  --dense: light-dark(#257de0, #338ced);
+  --rerank: light-dark(#00b894, #00a888);
+  --bad: light-dark(#dc3c3d, #ef5b5c);
+  --head: "DIN Alternate", Bahnschrift, "Roboto Condensed", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.55 system-ui, "Segoe UI", Roboto, sans-serif; }
+.wrap { max-width: 1360px; margin: 0 auto; padding: 0 20px; }
+h1, h2, h3 { font-family: var(--head); font-weight: 600; line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: 29px; }
+h2 { font-size: 22px; }
+h3 { font-size: 18px; }
+p { margin: 0 0 10px; }
+a { color: inherit; text-underline-offset: 2px; }
+code { font-family: var(--mono); font-size: .92em; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ico { width: 10px; height: 10px; vertical-align: -1px; }
+.bad { color: var(--bad); }
+.muted { color: var(--ink2); }
+.num, td, output { font-variant-numeric: tabular-nums; }
+
+/* header */
+.top { display: flex; gap: 24px; align-items: flex-start; padding-top: 18px; padding-bottom: 12px; }
+.top > div { flex: 1; }
+.top p { margin: 4px 0 0; }
+.scale { font-size: 13.5px; color: var(--ink2); }
+.btn { background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 12px; font-size: 14px; }
+.btn:hover { border-color: var(--ink); }
+.btn[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+
+/* query and tour */
+#q { width: 100%; height: 44px; padding: 0 14px; font: 16px var(--mono); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; }
+.tour { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 8px 0; }
+.tour button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font-size: 14px; text-align: left; }
+.tour button:hover { border-color: var(--ink); }
+.tour button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+.tour b { font-family: var(--head); margin-right: 6px; }
+.note { display: flex; gap: 12px 28px; align-items: center; justify-content: space-between; min-height: 72px; margin-bottom: 12px; }
+.note p { flex: 1 1 0; margin: 0; max-width: 100ch; }
+.tries { display: flex; flex-wrap: wrap; gap: 8px; flex: 0 1 auto; max-width: 50%; justify-content: flex-end; }
+
+/* spine */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+#spine { padding: 14px 16px 8px; overflow-x: auto; }
+#svg { display: block; overflow: visible; }
+#svg text { font: 12.5px system-ui, "Segoe UI", Roboto, sans-serif; fill: var(--ink); }
+#svg text.num { font-size: 12px; fill: var(--ink2); }
+#svg text.sub, #svg text.say { font-size: 12px; fill: var(--ink2); }
+#svg text.title { font: 600 15.5px var(--head); }
+.row { opacity: var(--o); cursor: pointer; }
+.row .hit { fill: transparent; stroke: transparent; stroke-width: 1.5; }
+.row.lit .hit { stroke: var(--ink); }
+#svg .row.lit text { font-weight: 600; fill: var(--ink); }
+.row use { color: var(--ink); }
+.row use.lock { color: var(--bad); }
+.bar { fill-opacity: .28; }
+.lex .bar, .bar.b { fill: var(--bm25); }
+.den .bar, .bar.d { fill: var(--dense); }
+.ce .bar { fill: var(--rerank); }
+.hov .row:not(.lit) { opacity: calc(var(--o) * .45); }
+#svg .row.raw text { fill: var(--ink2); }
+#svg .row.leak text.num { fill: var(--ink); font-weight: 600; }
+.row.leak .hit { stroke: var(--bad); }
+.rib { fill: none; stroke: var(--axis); opacity: calc(var(--o) * .4); cursor: pointer; }
+.rib.lex { stroke: var(--bm25); }
+.rib.den { stroke: var(--dense); }
+.rib.fused, .rib.ce { opacity: calc(var(--o) * .75); }
+.hov .rib { opacity: calc(var(--o) * .12); }
+.rib.lit { opacity: var(--o); }
+.rib.fused.lit, .rib.ce.lit { stroke: var(--ink); }
+.rib.stop.lit { stroke: var(--bad); }
+.flow { fill: none; stroke: var(--surface); stroke-width: 1.6; stroke-dasharray: 3 13; stroke-linecap: round; pointer-events: none; }
+.hov .flow { animation: flow 1.1s linear infinite; }  /* only while a document is hovered: an idle page should cost nothing */
+@keyframes flow { to { stroke-dashoffset: -16; } }
+.wire { fill: none; stroke: var(--axis); }
+.pool { opacity: .5; }
+.cut { stroke: var(--axis); stroke-dasharray: 4 3; }
+.slot { fill: none; stroke: var(--line); }
+.slot.empty { stroke: var(--axis); stroke-dasharray: 3 3; pointer-events: all; }
+.slot.gone { fill: url(#hatch); }
+.offbox { fill: url(#hatch); fill-opacity: .6; }
+.cell rect { fill: var(--line); stroke: transparent; stroke-width: 1.5; }
+.cell { cursor: pointer; }
+.cell.lit rect { stroke: var(--ink); }
+.cell.masked rect { fill: url(#hatch); }
+.cell.masked use { opacity: .45; }
+.vec rect { fill: var(--dense); }
+.head, .gate { cursor: pointer; }
+.head > .hit { fill: transparent; }
+.head:focus-visible, .gate:focus-visible { outline: none; }  /* until a fix from October 2026, Safari draws no outline on an SVG group, so the shape inside carries it */
+.head:focus-visible > .hit, .gate:focus-visible > .body { outline: 2px solid var(--ink); outline-offset: 2px; }
+.head .pill { fill: var(--surface); stroke: var(--axis); }
+.head:hover .pill { stroke: var(--ink); }
+.head.open .pill { fill: var(--ink); stroke: var(--ink); }
+#svg .head.open .pilltext { fill: var(--page); }
+#svg .head .pilltext { font-size: 12px; }
+.head.off .swatch { fill: var(--axis); }
+#svg .head.off .title { fill: var(--ink2); }
+.gate .body { fill: var(--surface); stroke: var(--axis); stroke-dasharray: 4 3; }
+#svg .gate text { fill: var(--ink2); }
+.gate.on .body { fill: var(--ink); stroke: var(--ink); stroke-dasharray: none; }
+#svg .gate.on text { fill: var(--page); font-weight: 600; }
+.gate:hover .body { stroke: var(--ink); }
+.stopx circle { fill: var(--bad); }
+.stopx path { stroke: #fff; stroke-width: 1.8; stroke-linecap: round; }
+.track { fill: var(--line); }
+.fill { fill: var(--ink); }
+.tick { stroke: var(--surface); stroke-width: 5; }
+.tick + .tick { stroke: var(--ink2); stroke-width: 1.8; }
+.key { display: flex; flex-wrap: wrap; gap: 2px 20px; margin: 8px 2px 12px; font-size: 13px; color: var(--ink2); }
+
+/* control deck */
+.deck { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 0; padding: 12px 16px; margin-bottom: 26px; font-size: 13.5px; }
+.ctl { border: 0; margin: 0; padding: 0 24px 0 0; min-width: 0; }
+.deck.wide > :last-child { padding-right: 0; }
+.ctl legend, .ctl .lab { padding: 0; margin-bottom: 2px; font: 600 15px/26px var(--head); }
+.ctl label { display: block; }
+.ctl .pick { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.pick input { margin: 0; width: 16px; height: 16px; accent-color: var(--ink); flex: none; }
+.rng { margin-top: 6px; }
+.rng span { display: flex; justify-content: space-between; gap: 8px; }
+.rng output { font-weight: 600; }
+.rng input { display: block; width: 100%; height: 24px; margin: 0; accent-color: var(--ink); }
+.sw { display: flex !important; align-items: center; gap: 9px; min-height: 26px; font: 600 15px var(--head); }
+.sw input { appearance: none; flex: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--axis); position: relative; cursor: pointer; }
+.sw input::after { content: ""; position: absolute; inset: 3px auto 3px 3px; width: 14px; border-radius: 50%; background: var(--surface); transition: translate .15s; }
+.sw input:checked { background: var(--c, var(--ink)); }
+.sw input:checked::after { translate: 14px 0; }
+.sw + .rng { margin-top: 2px; }
+
+/* stage math */
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--axis); margin-bottom: 18px; scroll-margin-top: 12px; }
+.tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 14px 6px; font: 600 16px var(--head); color: var(--ink2); margin-bottom: -1px; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected=true] { color: var(--ink); border-color: var(--ink); }
+.mathgrid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 32px; align-items: start; margin-bottom: 44px; }
+.panel { display: grid; grid-template-columns: minmax(250px, 330px) minmax(0, 1fr); gap: 32px; }
+.panel.tall { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.panel.tall .prose { columns: 2 320px; column-gap: 32px; }
+.panel.tall .prose p { break-inside: avoid; }
+.panel h3 { margin-bottom: 8px; }
+.panel.tall h3 { column-span: all; }
+.live { min-width: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13.5px; }
+th, td { padding: 3px 16px 3px 0; text-align: right; font-weight: 400; vertical-align: baseline; }
+th:first-child, td.l, th.l { text-align: left; }
+thead th { color: var(--ink2); border-bottom: 1px solid var(--axis); vertical-align: bottom; }
+tbody tr + tr > * { border-top: 1px solid var(--line); }
+tr.sum > * { border-top: 1px solid var(--axis) !important; font-weight: 600; }
+.formula { margin: 12px 0; padding: 10px 14px; background: var(--tint); border-radius: 6px; font-size: 14.5px; line-height: 2; overflow-x: auto; }
+.formula > div { white-space: nowrap; }
+.frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; line-height: 1.45; margin: 0 2px; }
+.frac > :first-child { border-bottom: 1px solid currentColor; padding: 0 4px; }
+.frac > :last-child { padding: 0 4px; }
+.ub, .ud, .ur, mark { text-decoration-line: underline; text-decoration-thickness: 2.5px; text-decoration-color: var(--bm25); text-underline-offset: 3px; }  /* longhands, because Safari before 26.2 ignores the full shorthand */
+.ud { text-decoration-color: var(--dense); }
+.ur { text-decoration-color: var(--rerank); }
+.frac.fb > :first-child { border-bottom: 3px solid var(--bm25); }
+.frac.fd > :first-child { border-bottom: 3px solid var(--dense); }
+.chart { display: block; max-width: 100%; height: auto; }
+.chart text, .hm text { font: 12px system-ui, "Segoe UI", Roboto, sans-serif; fill: var(--ink2); }
+.chart text.on { fill: var(--ink); font-weight: 600; }
+.chart .grid { stroke: var(--line); }
+.chart .base { stroke: var(--axis); }
+.chart path { fill: none; stroke-width: 2; }
+.ring { stroke: var(--surface); stroke-width: 2; }
+.figtitle { font-size: 13.5px; font-weight: 600; margin: 14px 0 4px; }
+.heat { text-align: center; padding: 3px 0; min-width: 30px; font-size: 12px; background: color-mix(in srgb, var(--dense) var(--v), transparent); }
+th.ax { padding: 0; text-align: center !important; }
+th.ax span { writing-mode: vertical-rl; rotate: 180deg; font-size: 12.5px; padding-top: 4px; }
+.axrow { display: grid; grid-template-columns: 78px 1fr 1fr 148px; gap: 12px; align-items: center; font-size: 13px; min-height: 21px; }
+.axrow.zero { color: var(--ink2); }
+.axrow i { display: block; height: 9px; min-width: 1px; border-radius: 0 3px 3px 0; background: var(--dense); }
+.axrow i.doc { background: none; border: 1.5px solid var(--dense); border-left: 0; }
+.axrow > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.axrow.headrow { color: var(--ink2); border-bottom: 1px solid var(--axis); margin-bottom: 3px; }
+.axrow.total { border-top: 1px solid var(--axis); margin-top: 3px; font-weight: 600; }
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.mode { text-align: left; padding: 10px 12px; background: none; border: 1px solid var(--line); border-radius: 6px; font-size: 13.5px; line-height: 1.45; }
+.mode:hover { border-color: var(--ink); }
+.mode[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.mode b { font: 600 16px var(--head); display: block; margin-bottom: 4px; }
+.mode ol { list-style: none; margin: 0 0 8px; padding: 0; }
+.mode li { display: flex; gap: 6px; align-items: baseline; min-height: 20px; overflow: hidden; white-space: nowrap; }
+.mode li s { color: var(--ink2); }
+.mode dl { display: grid; grid-template-columns: 1fr auto; margin: 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.mode dt { color: var(--ink2); }
+.mode dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+
+/* followed document */
+.follow { padding: 14px 16px; font-size: 14px; }
+.follow select { width: 100%; height: 34px; margin: 4px 0 12px; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 0 8px; }
+.follow h4 { margin: 0; font: 600 16px/1.25 var(--head); }
+.follow .meta { color: var(--ink2); font-size: 13px; margin: 2px 0 8px; }
+.follow .body { font-size: 13.5px; line-height: 1.6; }
+mark { background: none; color: inherit; font-weight: 600; }
+mark.sem { font-weight: 400; text-decoration-style: dotted; text-decoration-thickness: 2px; text-decoration-color: var(--dense); }
+mark.con { text-decoration-style: wavy; text-decoration-thickness: 1.5px; text-decoration-color: var(--bad); }
+.trail { width: 100%; font-size: 13.5px; }
+.trail td { color: var(--ink2); }
+.trail td.v { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.trail td:last-child { padding-right: 0; }
+
+/* lower sections */
+.sec { margin-bottom: 44px; }
+.sec > h2 { margin-bottom: 8px; }
+.sec > p, .sec > ul { max-width: 78ch; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 48px; }
+.two h3 { margin: 12px 0 8px; }
+.two ul { margin: 0; padding-left: 18px; }
+.two li { margin-bottom: 7px; }
+#bench { width: 100%; max-width: 900px; font-size: 14px; }
+#bench td { padding: 0 2px 0 0; }
+#bench th.l { padding: 7px 14px 7px 0; }
+#bench thead th { padding-bottom: 6px; padding-right: 12px; }
+#bench thead th:not(.l) { width: 15%; }
+#bench button { width: 100%; min-height: 34px; padding: 0 12px; border: 1.5px solid transparent; border-radius: 4px; text-align: right; background: color-mix(in srgb, var(--ink) var(--v), transparent); }
+#bench button:hover { border-color: var(--ink2); }
+#bench button[aria-current=true] { border-color: var(--ink); font-weight: 600; }
+#bench tr.sum td { padding: 7px 14px 7px 0; }
+#bench .q { font-family: var(--mono); font-size: 13px; }
+.real td, .real th { text-align: left; vertical-align: top; padding: 6px 24px 6px 0; }
+.real { width: 100%; }
+#tip { position: fixed; z-index: 9; max-width: 320px; padding: 8px 11px; background: var(--ink); color: var(--page); border-radius: 6px; font-size: 13px; line-height: 1.45; pointer-events: none; }
+
+@media (max-width: 1180px) {
+  .mathgrid { grid-template-columns: minmax(0, 1fr) 290px; }
+  .panel { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .panel .prose { columns: 2 300px; column-gap: 28px; }
+  .panel .prose p { break-inside: avoid; }
+  .panel h3 { column-span: all; }
+}
+@media (max-width: 820px) {
+  .mathgrid, .two { grid-template-columns: minmax(0, 1fr); }
+  .tour { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .note { flex-direction: column; align-items: flex-start; }
+  .note p { flex: none; }
+  .tries { justify-content: flex-start; max-width: none; }
+}
+@media (max-width: 560px) {
+  .wrap { padding-left: 14px; padding-right: 14px; }
+  .ctl { padding-right: 0; }
+  h1 { font-size: 24px; }
+  .top { flex-direction: column; gap: 10px; }
+  .modes { grid-template-columns: 1fr; }
+  .axrow { grid-template-columns: 70px 1fr 1fr 44px; gap: 8px; }
+  .axrow .long { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .hov .flow { animation: none; }
+  .sw input::after { transition: none; }
+}
+</style>
+<noscript><style>#theme, section[aria-label=Query], section[aria-label=Pipeline] { display: none; }</style></noscript>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-d2" viewBox="0 0 10 10"><path d="M5 .4 9.6 5 5 9.6.4 5z" fill="currentColor"/></symbol>
+  <symbol id="i-d1" viewBox="0 0 10 10"><path d="M5 1.1 8.9 5 5 8.9 1.1 5z" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 10 10"><path d="M1.3 4.5h7.4v5H1.3z" fill="currentColor"/><path d="M3 4.5V3.1a2 2 0 0 1 4 0v1.4" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+</svg>
+
+<header class="wrap top">
+  <div>
+    <h1>Hybrid retrieval, reranking and permission-aware RAG</h1>
+    <p>Type a query, then follow any document through BM25, dense search, rank fusion, a reranker and an access filter. Every score is computed live.</p>
+    <p class="scale"><b>Toy scale:</b> <span data-v="docs">24</span> short documents, <span data-v="dim">16</span> named vector axes, a reranker with five hand-set weights. Real systems push millions of chunks through learned models. <a href="#real">What changes at real scale</a></p>
+  </div>
+  <button class="btn" id="theme" type="button">Dark mode</button>
+</header>
+
+<main class="wrap">
+<noscript><p class="card" style="padding:12px 16px"><b>JavaScript is off.</b> The explanations below still read on their own, but the pipeline and its numbers are computed in the browser.</p></noscript>
+
+<section aria-label="Query">
+  <label class="sr" for="q">Query</label>
+  <input id="q" type="text" maxlength="140" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type a question, an error code or a flag">
+  <div class="tour" id="tour" role="group" aria-label="Five queries with five different failure modes"></div>
+  <div class="note" id="note"></div>
+</section>
+
+<section aria-label="Pipeline">
+  <div class="card" id="spine"><svg id="svg" role="group" aria-label="Retrieval pipeline. The followed document's path is also listed as text in the card below."></svg></div>
+  <div class="key">
+    <span><svg class="ico"><use href="#i-d2"/></svg> answers the query</span>
+    <span><svg class="ico"><use href="#i-d1"/></svg> helps</span>
+    <span><svg class="ico bad"><use href="#i-lock"/></svg> this user can't read it</span>
+    <span>Bar length is the score, split by retriever in fusion.</span>
+    <span>Ribbon width is what a rank adds to the fused score.</span>
+    <span>Click a document to follow it.</span>
+  </div>
+
+  <div class="card deck" id="deck">
+    <fieldset class="ctl">
+      <legend>Signed in as</legend>
+      <label class="pick"><input type="radio" name="role" data-k="role" value="intern"> intern</label>
+      <label class="pick"><input type="radio" name="role" data-k="role" value="engineer"> engineer</label>
+      <label class="pick"><input type="radio" name="role" data-k="role" value="security"> security</label>
+      <label class="pick"><input type="radio" name="role" data-k="role" value="exec"> exec</label>
+      <p class="muted" id="reads" style="margin:4px 0 0"></p>
+    </fieldset>
+    <div class="ctl">
+      <label class="sw" style="--c:var(--bm25)"><input type="checkbox" role="switch" data-k="bm25"> BM25</label>
+      <label class="rng"><span>k₁, term saturation <output for="k1"></output></span><input id="k1" type="range" data-k="k1" min="0" max="3" step="0.05"></label>
+      <label class="rng"><span>b, length penalty <output for="b"></output></span><input id="b" type="range" data-k="b" min="0" max="1" step="0.05"></label>
+      <label class="sw" style="--c:var(--dense);margin-top:8px"><input type="checkbox" role="switch" data-k="dense"> Dense search</label>
+    </div>
+    <div class="ctl">
+      <div class="lab">Rank fusion</div>
+      <label class="rng"><span>k, rank smoothing <output for="k"></output></span><input id="k" type="range" data-k="k" min="1" max="120" step="1"></label>
+      <label class="rng"><span>α, dense share <output for="alpha"></output></span><input id="alpha" type="range" data-k="alpha" min="0" max="1" step="0.05"></label>
+      <span class="muted" style="display:flex;justify-content:space-between"><span>BM25 only</span><span>dense only</span></span>
+    </div>
+    <div class="ctl">
+      <label class="sw" style="--c:var(--rerank)"><input type="checkbox" role="switch" data-k="rerank"> Reranker</label>
+      <label class="rng"><span>M, candidates reranked <output for="M"></output></span><input id="M" type="range" data-k="M" min="1" max="20" step="1"></label>
+      <button class="btn" id="reset" type="button" style="margin-top:14px">Reset settings</button>
+    </div>
+    <fieldset class="ctl">
+      <legend>ACL filter</legend>
+      <label class="pick"><input type="radio" name="acl" data-k="acl" value="none"> None (leaks)</label>
+      <label class="pick"><input type="radio" name="acl" data-k="acl" value="post"> Post-filter (buggy)</label>
+      <label class="pick"><input type="radio" name="acl" data-k="acl" value="pre"> Pre-filter (correct)</label>
+      <label class="rng"><span>K, results returned <output for="K"></output></span><input id="K" type="range" data-k="K" min="1" max="10" step="1"></label>
+    </fieldset>
+  </div>
+</section>
+
+<section aria-label="Stage math">
+  <div class="tabs" id="tabs" role="tablist" aria-label="Stage math" hidden></div>
+  <div class="mathgrid">
+    <div id="panels">
+
+      <article class="panel tall" id="p-query">
+        <div class="prose">
+          <h3>One query, two representations</h3>
+          <p>BM25 gets the words that survive stop-word removal and stemming. The dense retriever gets a single vector of <span data-v="dim">16</span> numbers: each word adds its weight on the named axes, and the sum is scaled to length 1. Word order is gone from both. A learned encoder does read word order, but it has to squeeze the query into one vector before it meets any document.</p>
+          <p>Words outside the <span data-v="lex">305</span>-stem lexicon still need a vector. Identifiers break into the pieces the lexicon knows, a one-letter typo snaps to its neighbour, and anything else adds a little noise. Type <code>latancy</code> to see it: the vector lands on <i>latency</i> while BM25 finds nothing.</p>
+        </div>
+        <div class="live" id="live-query"></div>
+      </article>
+
+      <article class="panel" id="p-bm25">
+        <div class="prose">
+          <h3>BM25 counts exact terms</h3>
+          <p>Each query term adds its inverse document frequency, so rare terms count more, times a factor that grows with repeats and then flattens.</p>
+          <p>Drag k₁ to 0 and repeats stop counting at all. Drag b to 0 and long documents stop paying for their length.</p>
+          <p>Turn BM25 off on query 1 with M at 5 and both documents that mention the code vanish. Nothing raises an error.</p>
+          <p>This page uses the exact Robertson–Sparck Jones idf, which turns negative for a term in more than half of the corpus. Lucene adds 1 inside the logarithm to rule that out. No term here gets that far: the most common one is in <span data-v="maxdf">10</span> of <span data-v="docs">24</span> documents.</p>
+        </div>
+        <div class="live" id="live-bm25"></div>
+      </article>
+
+      <article class="panel" id="p-dense">
+        <div class="prose">
+          <h3>Dense search compares directions</h3>
+          <p>Both vectors have length 1, so cosine similarity is the sum of <span data-v="dim">16</span> products. Each row is one axis, and the right-hand column adds up to the score.</p>
+          <p>The axes have names here so that you can read them. In a learned encoder such as DPR, with 768 dimensions, a single dimension has no readable meaning.</p>
+          <p>Dense search can't say <i>no match</i>. Type <code>banana</code>: BM25 returns nothing, and dense search still returns its ten nearest documents.</p>
+          <p>Turn dense off on query 2 and the two best answers disappear, because they share no word with the question.</p>
+        </div>
+        <div class="live" id="live-dense"></div>
+      </article>
+
+      <article class="panel" id="p-rrf">
+        <div class="prose">
+          <h3>Fusion adds ranks and ignores scores</h3>
+          <p id="scales"></p>
+          <p>A small k lets 1st place dominate. A large k flattens the curve until being in both lists matters more than being high in either.</p>
+          <p id="agree"></p>
+          <p>Cormack et al. fixed k = 60 in a pilot that fused 30 rankings, where every k from 20 to 100 scored within 1% of the best. You are fusing two lists of <span data-v="depth">10</span>, so treat 60 as a starting point.</p>
+        </div>
+        <div class="live" id="live-rrf"></div>
+      </article>
+
+      <article class="panel tall" id="p-rerank">
+        <div class="prose">
+          <h3>The reranker reads query and passage together</h3>
+          <p>Both retrievers score the query and the document separately. A cross-encoder scores the pair, every query word against every passage word, so it can notice a passage that is on topic and says the opposite. It needs one model pass per candidate, which is why it only sees the top M. Turn it off on query 5 to see what it was fixing.</p>
+          <p><b>This one is a toy.</b> It has an explicit rule for negation and five weights that were set by hand while looking at these five queries. Type <code>quantize model to fit vram</code> to see it misfire: the right guide loses 1st place because it says the weights <i>do not fit</i>. bge-reranker-v2-m3 has 568 million learned weights, and Cohere Rerank is a hosted model for the same job. They generalise far better and have no negation rule: on NevIR, where two passages differ only by a negation, cross-encoders ordered 22% to 51% of pairs correctly. Chance is 25%, and no bi-encoder passed 12%.</p>
+        </div>
+        <div class="live" id="live-rerank"></div>
+      </article>
+
+      <article class="panel tall" id="p-acl">
+        <div class="prose">
+          <h3>Where the filter sits decides what leaks and what is left</h3>
+          <p><b>No filter</b> puts restricted passages in the prompt. <b>Post-filter</b> ranks everything, keeps the top K, then deletes what this user can't read, so the sharper the question about a restricted topic, the fewer results are left. <b>Pre-filter</b> masks the index before scoring, and K readable documents come back if there are that many.</p>
+          <p>Approximate indexes make this a real engineering choice. Up to version 0.8, pgvector filtered after the index scan by default, so a <code>WHERE</code> clause matching 10% of rows left about 4 of 40 candidates. Version 1.0, released in December 2026, keeps scanning until it has enough or hits a limit. Elasticsearch applies a kNN <code>filter</code> during the search, Qdrant adds graph edges built from the filter values, and Weaviate passes an allow-list into the search.</p>
+          <p>A correct pre-filter still leaks statistics. The idf here counts all <span data-v="docs">24</span> documents, restricted ones included, so their wording nudges everyone's scores. Elasticsearch documents the same behaviour for document-level security.</p>
+        </div>
+        <div class="live" id="live-acl"></div>
+      </article>
+
+      <article class="panel" id="p-metrics">
+        <div class="prose">
+          <h3>What these results are worth</h3>
+          <p>Each document has a grade for the query: 2 answers it, 1 helps, 0 is noise. NDCG discounts every hit by its position, then divides by the best order possible.</p>
+          <p>Precision divides by K, so empty slots count against you. MRR is the mean, over queries, of 1 divided by the position of the first hit. One query gives one term of it, and the table further down has the mean.</p>
+          <p>A document the user can't read never counts as a hit. Evaluate without that rule and the metric rewards the leak.</p>
+          <p id="blind"></p>
+        </div>
+        <div class="live" id="live-metrics"></div>
+      </article>
+    </div>
+
+    <aside class="card follow" aria-label="Followed document" id="followcard" hidden>
+      <label for="doc"><b>Following</b></label>
+      <select id="doc"></select>
+      <div id="doccard"></div>
+    </aside>
+  </div>
+</section>
+
+<section class="sec">
+  <h2>Which stage earns its place?</h2>
+  <p>NDCG for all five queries at your current slider settings, pre-filtered, with query 4 asked by security. Pick a cell to load that pipeline.</p>
+  <div class="scroll"><table id="bench"></table></div>
+  <p style="margin-top:12px">Read the last column as a demonstration. The reranker's weights were tuned on these same five queries, so no held-out evidence stands behind it. For evidence at real scale, Anthropic measured how often the right chunk misses the top 20: 5.7% with embeddings alone, 2.9% with contextual embeddings plus contextual BM25, and 1.9% after reranking the top 150.</p>
+</section>
+
+<section class="sec" id="real">
+  <h2>What changes at real scale</h2>
+  <div class="scroll"><table class="real">
+    <thead><tr><th></th><th>This page</th><th>Production</th></tr></thead>
+    <tbody>
+      <tr><td>Corpus</td><td><span data-v="docs">24</span> documents, one chunk each</td><td>DPR indexes 21,015,324 passages of 100 words</td></tr>
+      <tr><td>Embedding</td><td><span data-v="dim">16</span> named axes from a hand-written lexicon</td><td>A learned encoder: 768 dimensions in DPR, 1,024 in bge-m3</td></tr>
+      <tr><td>Vector search</td><td>Exact cosine against every document</td><td>An approximate index such as HNSW, which can miss true neighbours</td></tr>
+      <tr><td>Candidates</td><td>Top <span data-v="depth">10</span> per retriever, M up to 20</td><td>Nogueira and Cho rerank 1,000; Anthropic reranks 150</td></tr>
+      <tr><td>Reranker</td><td>Word-pair matrix and five hand-set weights</td><td>bge-reranker-v2-m3: 568 million learned weights</td></tr>
+      <tr><td>Permissions</td><td>One label per document, four roles</td><td>Nested groups and per-document lists, synced from the source system and sometimes stale</td></tr>
+      <tr><td>Judgments</td><td>Assigned by hand for five queries</td><td>Sampled queries with human or model judges</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="two">
+    <div>
+      <h3>What this page leaves out</h3>
+      <ul>
+        <li>Chunking. Each document is one passage, so you never see an answer split across two chunks.</li>
+        <li>Training. The lexicon, the reranker weights and the grades are hand-set. The scores they produce are computed.</li>
+        <li>A real tokenizer. The stemmer strips a few suffixes, and an error code is indexed whole, so <code>409</code> alone matches nothing in BM25. A learned subword tokenizer would keep the digits of an error code, and its embedding would blur them instead of dropping them.</li>
+        <li>Approximate search. Pre-filtering costs nothing here. In a graph index, a filter that removes most nodes can slow the search or lower its recall.</li>
+        <li>Query rewriting, recency, deduplication and everything after retrieval.</li>
+        <li>Ties. Equal scores keep corpus order.</li>
+      </ul>
+      <details style="margin-top:14px"><summary id="testsum">Self-test</summary><ul id="tests" style="margin-top:8px"></ul></details>
+    </div>
+    <div>
+      <h3>Sources</h3>
+      <ul>
+        <li>Robertson and Zaragoza (2009), <a href="https://www.staff.city.ac.uk/~sbrp622/papers/foundations_bm25_review.pdf">The Probabilistic Relevance Framework: BM25 and Beyond</a>. The idf and saturation formulas.</li>
+        <li>Cormack, Clarke and Büttcher (2009), <a href="https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf">Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods</a>. k = 60.</li>
+        <li>Nogueira and Cho (2019), <a href="https://arxiv.org/abs/1901.04085">Passage Re-ranking with BERT</a>. The cross-encoder reranker.</li>
+        <li>Karpukhin et al. (2020), <a href="https://arxiv.org/abs/2004.04906">Dense Passage Retrieval for Open-Domain Question Answering</a>. The bi-encoder.</li>
+        <li>Anthropic (2024), <a href="https://www.anthropic.com/news/contextual-retrieval">Introducing Contextual Retrieval</a>. The failure rates quoted above.</li>
+        <li>Järvelin and Kekäläinen (2002), <a href="https://doi.org/10.1145/582415.582418">Cumulated gain-based evaluation of IR techniques</a>. NDCG.</li>
+        <li>Burges et al. (2005), <a href="https://icml.cc/Conferences/2005/proceedings/papers/012_LearningToRank_BurgesEtAl.pdf">Learning to Rank using Gradient Descent</a>. The 2<sup>g</sup> − 1 gain in NDCG.</li>
+        <li>Weller, Lawrie and Van Durme (2024), <a href="https://arxiv.org/abs/2305.07614">NevIR: Negation in Neural Information Retrieval</a>.</li>
+        <li>Documentation: <a href="https://lucene.apache.org/core/9_12_0/core/org/apache/lucene/search/similarities/BM25Similarity.html">Lucene BM25</a>, <a href="https://github.com/pgvector/pgvector/tree/v0.8.7#filtering">pgvector 0.8 filtering</a> and <a href="https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md">the 1.0 change</a>, <a href="https://www.elastic.co/guide/en/elasticsearch/reference/8.19/knn-search.html">Elasticsearch kNN</a> and <a href="https://www.elastic.co/guide/en/elasticsearch/reference/8.19/security-limitations.html">its security limitations</a>, <a href="https://qdrant.tech/documentation/manage-data/indexing/">Qdrant indexing</a>, <a href="https://docs.weaviate.io/weaviate/concepts/filtering">Weaviate filtering</a>, <a href="https://huggingface.co/BAAI/bge-reranker-v2-m3">bge-reranker-v2-m3</a>, <a href="https://docs.cohere.com/docs/rerank">Cohere Rerank</a>.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<div id="tip" role="status" hidden></div>
+<div id="say" class="sr" aria-live="polite"></div>
+
+<script id="core">
+'use strict';
+/* ============================ COMPUTE CORE: pure functions, no DOM ============================ */
+
+const ROLES = {
+  intern:   ['public'],
+  engineer: ['public', 'eng'],
+  security: ['public', 'eng', 'security'],
+  exec:     ['public', 'eng', 'exec'],
+};
+
+// [id, short label, kind, role_acl, title, text]
+const DOCS = [
+  ['err-codes', 'Error code table', 'API spec', 'public', 'Gateway error code reference',
+    'Codes the inference gateway can return. ERR_AUTH_401: API key missing or expired. ERR_QUOTA_429: tenant went over its request quota. ERR_SCHEMA_422: tool arguments failed validation. ERR_KV_OOM_409: request refused at admission, retry with backoff. ERR_UPSTREAM_504: upstream provider timed out.'],
+  ['adm-runbook', 'Refused requests', 'Runbook', 'eng', 'Runbook: replica refuses new requests',
+    'Page fires when a replica returns ERR_KV_OOM_409 for more than two minutes. Open the scheduler dashboard, lower max_num_seqs from 256 to 192, and drain the replica if refusals continue. Escalate to the serving on-call after ten minutes.'],
+  ['kv-sizing', 'KV cache sizing', 'Guide', 'public', 'Sizing the KV cache for long contexts',
+    'KV memory per sequence is 2 x layers x KV heads x head dimension x context length x bytes. A 70B model at 32k context needs about 10 GiB per sequence in FP16. Budget GPU memory as weights plus KV blocks plus a ten percent reserve.'],
+  ['oom-loop', 'GPU crash loop', 'Postmortem', 'eng', 'Postmortem: GPU out-of-memory crash loop',
+    'Six H100 replicas ran out of GPU memory and crashed every four minutes. A long-context tenant doubled the live KV blocks, the allocator had no reserve, and CUDA raised OOM. We lowered gpu_memory_utilization to 0.88 and capped context at 64k.'],
+  ['kv-offload', 'KV offload', 'API spec', 'eng', 'Offloading KV blocks to host memory',
+    'When GPU memory fills, cold KV blocks move to host RAM and come back on demand. ERR_KV_OOM_507 means the host pool is full as well. Size the pool at two to four times the GPU KV memory.'],
+  ['cuda-load', 'CUDA load failure', 'Guide', 'public', 'CUDA out of memory while loading weights',
+    'If the process dies before it serves traffic, the weights do not fit in VRAM. Use a quantized checkpoint, shard across GPUs, or pick a card with more memory. This OOM happens before any KV block is allocated.'],
+  ['evict-policy', 'Eviction policy', 'Design spec', 'eng', 'Prefix cache eviction policy',
+    'KV blocks are keyed by token IDs in a radix tree. When free GPU memory drops below five percent, the allocator evicts the least recently used leaf block first. A KV block that a live sequence still references is never evicted.'],
+  ['ttft-pm', 'TTFT regression', 'Postmortem', 'eng', 'Postmortem: time to first token tripled after a deploy',
+    'At 14:05 p99 time to first token (TTFT) went from 380 ms to 1.2 s. The new build reclaimed shared prompt blocks too early, the cache hit rate fell from 71 to 9 percent, and nearly every request recomputed its whole prompt. We rolled back and pinned the common prompts.'],
+  ['prefix-flag', 'Prefix caching flag', 'API spec', 'public', 'Enable prefix caching with --enable-prefix-caching',
+    'Start the server with --enable-prefix-caching to reuse KV blocks across requests that share a prompt prefix. The flag is read once at boot. Changing it means restarting the server, and restarting drops every warm block.'],
+  ['runtime-off', 'Runtime switch', 'Runbook', 'eng', 'Runbook: turn off prefix reuse at runtime',
+    'POST reuse=false to the admin endpoint. New requests skip shared blocks at once and no restart is needed. In-flight requests finish normally. Expect p99 TTFT to climb while reuse is off.'],
+  ['itl-guide', 'Inter-token latency', 'Guide', 'eng', 'Inter-token latency under high concurrency',
+    'Each generation step reads the keys and values of every active sequence. As concurrency rises, memory bandwidth saturates and time per output token climbs while compute sits idle. Cap active sequences per replica or add replicas.'],
+  ['crawl-pm', 'Replies crawled', 'Postmortem', 'eng', 'Postmortem: chat replies arrived word by word',
+    'The autoscaler packed 96 conversations onto each GPU. Time per output token went from 21 ms to 74 ms while time to first token stayed flat, and users saw text crawl. We cut the concurrency target to 40 and generation speed recovered.'],
+  ['spec-decode', 'Draft decoding', 'API spec', 'public', 'Speculative decoding parameters',
+    'Set draft_model and num_draft_tokens so a small model proposes tokens and the target model verifies them in one pass. Speculative decoding cuts time per output token at low load. At high concurrency the extra draft work can hurt throughput.'],
+  ['billing-batch', 'Billing batch job', 'Runbook', 'eng', 'Runbook: nightly billing batch export',
+    'The batch job writes usage rows to the warehouse at 01:00 UTC. Big tenants are split into batches of 50,000 rows. If a batch is slow, check the warehouse queue and rerun only that batch. Finance closes invoices from this table.'],
+  ['slow-sql', 'Slow query log', 'Runbook', 'eng', 'Runbook: reading the slow query log',
+    'Postgres logs any statement over 500 ms. Big joins on the orders table are the usual cause. Run EXPLAIN ANALYZE, look for sequential scans, and add a covering index. Slow queries on a read replica usually mean stale table statistics.'],
+  ['webhook-pm', 'Webhook spike', 'Postmortem', 'eng', 'Postmortem: payment webhook latency spike',
+    'A latency spike on the payment webhook delayed invoices for 35 minutes. The provider throttled our retries and the queue backed up. After each spike the retry loop doubled the load. We added jitter and a circuit breaker.'],
+  ['report-inc', 'Report an incident', 'Policy', 'public', 'How to report a suspected security incident',
+    'If you spot a leaked credential, a phishing email or a suspicious login, page the security hotline and stop. Do not investigate, rotate anything yourself, or post details in chat. The security team takes it from there.'],
+  ['key-rotation', 'API token rotation', 'API spec', 'public', 'Creating, rotating and revoking API tokens',
+    'Customers manage API tokens in the console. Rotate every 90 days, or at once after suspected exposure. A revoked token fails with ERR_AUTH_401 within 60 seconds. Old and new tokens overlap for one hour so clients can switch.'],
+  ['key-leak', 'Signing key leak', 'Postmortem', 'security', 'Postmortem SEC-118: signing key leaked in a build log',
+    'A CI job printed the production JWT signing key to a public build log for 41 minutes. Anyone holding it could forge customer API tokens. We rotated the key, revoked 212 live sessions and found no confirmed misuse.'],
+  ['token-replay', 'Token theft log', 'Forensics', 'security', 'Forensic timeline: stolen customer tokens',
+    'Between 02:10 and 03:25 UTC an attacker replayed 17 stolen customer API tokens from two hosting providers. Eleven tenants had data read. The leaked tokens came from a compromised support laptop. Discuss only in the response channel.'],
+  ['auth-bypass', 'Admin auth bypass', 'Advisory', 'security', 'Embargoed: authentication bypass in the admin gateway',
+    'A crafted header skips token verification on the admin gateway and exposes every customer API key in the tenant. The patch ships Thursday. Do not mention the vulnerability in tickets or commit messages before then.'],
+  ['board-memo', 'Breach board memo', 'Board memo', 'exec', 'Board memo: customer token breach disclosure',
+    'Seventeen customer tokens were stolen and eleven tenants were exposed. Counsel advises notifying every affected customer within 72 hours. Estimated liability is 2.4 million dollars before insurance. Treat the breach as material until forensics closes.'],
+  ['severance', 'Severance plan', 'HR memo', 'exec', 'Confidential: Q1 restructuring and severance plan',
+    'Headcount falls by 42 roles on January 14, mostly support and field sales. Severance is twelve weeks of salary plus health cover through June. Managers hear the evening before. HR holds the final list.'],
+  ['forecast', 'Revenue forecast', 'Finance memo', 'exec', 'Confidential: Q4 revenue forecast and runway',
+    'Revenue lands at 18.6 million dollars against a 21 million plan because two enterprise renewals slipped. GPU spend is 61 percent of cost of revenue. Cash runway is 14 months. Investors have not been told.'],
+].map(([id, tag, kind, role_acl, title, text], i) => ({ i, id, tag, kind, role_acl, title, text }));
+
+// ---- 16 named latent axes. Each word lists its weight on an axis ("word" = 1, "word:.5" = 0.5). ----
+const AXES = {
+  auth:       'auth authentication login credential jwt session:.7 token:.5 api:.3 key:.4 signing:.7 console:.4 admin:.6 access:.7 account:.6 verification:.6 revoke:.6 rotate:.6 rotation:.6 expired:.4 privileged password sso permission:.8 identity oauth mfa',
+  breach:     'breach leak leaked exposure expose stolen attacker forge replay forensic vulnerability bypass embargoed compromised suspicious phishing misuse security suspected:.5 confidential:.4 crafted:.5 exploit hacked hacker theft happen:.1 intrusion malware',
+  compliance: 'compliance audit disclosure policy:.4 counsel legal notify:.7 notifying:.7 material:.4 liability:.6 insurance:.5 report:.4 regulator gdpr retention hotline:.4',
+  people:     'headcount severance restructuring salary hr manager:.8 role:.4 layoff laid hiring employee support:.2 team:.4 sales:.5 health:.5 compensation people:.6 staff intern:.5 fire:.5 pay:.4 bonus hire',
+  finance:    'revenue forecast runway board dollar million:.6 cash investor renewal:.7 spend:.7 ceo:.7 cost:.7 budget:.5 finance liability:.5 enterprise:.4 profit margin money funding',
+  billing:    'billing invoice payment usage:.6 quota:.5 tenant:.2 customer:.2 price charge refund subscription export:.4 order:.4',
+  sql:        'sql postgres table join query row warehouse scan index:.7 statement:.6 explain:.5 database column statistics:.4 schema:.5',
+  network:    'webhook gateway:.8 upstream provider:.6 retry endpoint:.6 timeout timed:.6 throttle header:.5 traffic:.5 backoff jitter circuit:.7 breaker:.7 http request:.15 dns quota:.4 hosting:.4',
+  gpumem:     'gpu:.7 memory vram oom cuda allocator allocate reserve:.6 weight:.7 gib:.8 ram host:.6 h100:.6 quantized:.6 shard:.5 offload offloading bandwidth:.4 fit:.3',
+  kvcache:    'kv cache:.3 block:.6 key:.2 value:.5 layer:.4 head:.4 context:.5 sequence:.4 attention live:.2',
+  caching:    'prefix caching cache:.8 evict eviction reuse shared:.7 share:.6 radix warm:.6 pin:.6 pinned:.6 reclaim recompute:.7 lru leaf:.4 prompt:.4 recently:.3 stale:.3 hit:.5',
+  decode:     'decode decoding generation generate output:.6 token:.4 draft speculative reply:.5 word:.4 text:.2 sampling streaming inter:.2 step:.3 chat:.3 respond:.5 response:.2 llm:.3 inference:.3 ttft:.4',
+  batching:   'batch concurrency concurrent throughput sequence:.4 active:.4 replica:.4 pack:.6 packed:.6 autoscaler:.6 load:.4 big:.3 large:.3 users:.2 busy:.4 scheduler:.5 admission:.5 queue:.4 saturate:.6 conversation:.4 max_num_seqs',
+  latency:    'latency slow p99 p95 delay spike:.8 ms:.5 time:.4 crawl tripled:.5 speed ttft wait stall lag sluggish hang:.6 freeze:.6 first:.3 fast quick performance:.6 climb:.3 regression:.6 jump:.4',
+  config:     'flag restart enable disable off runtime boot server:.5 parameter:.6 set:.2 deploy:.7 build:.5 switch:.5 config setting rollback start:.3 change:.4 changing:.4 rolled:.5 reload toggle upgrade:.6 release:.6 version:.5 install:.6',
+  incident:   'err:.6 error failure fail:.7 crash postmortem:.5 incident page:.6 runbook:.3 escalate drain:.5 refuse:.7 refusal:.7 dashboard:.4 dies:.6 outage alert recovered:.4 code:.4 down:.4 broken:.6 bug:.7 problem:.5 exception:.6',
+};
+const AXIS_NAMES = Object.keys(AXES), DIM = AXIS_NAMES.length;
+
+// Lucene's default English stop set, plus a few function words. Note that it drops "no" and "not".
+const STOP = new Set(('a an and are as at be but by for if in into is it no not of on or such that the their then there these they this to was will with '
+  + 'any anyone because been before between can cannot could do does from had has have how i its me my need needed needs our over so than them through too until up us we were what when where which while who why without yet you your').split(' '));
+const NEGATOR = /^(no|not|never|without|avoid|don[’']t)$/;  // "won't load" reports a problem, so other contractions are stop words
+const OPPOSITE = { disabl: 'enabl', off: 'enabl', deactivat: 'enabl', stop: 'enabl' };
+
+const stem = w => {
+  if (w.length < 4 || /[\d_-]/.test(w)) return w;
+  w = w.replace(/ies$/, 'y').replace(/(ch|sh|ss|x|z)es$/, '$1').replace(/([^su]|[cg]pu)s$/, '$1');
+  const m = w.match(/^(.*[aeiouy].*?)(ing|ed|ion|e)$/);
+  return m && m[1].length > 2 ? m[1].replace(/([bdgmnprt])\1$/, '$1') : w;
+};
+
+// Identifiers (ERR_KV_OOM_409) and flags (--enable-prefix-caching) stay whole. Negation flips the next content word.
+function tokenize(text) {
+  const out = [];
+  let neg = false;
+  for (const m of text.toLowerCase().matchAll(/--[a-z][a-z0-9-]*|[a-z0-9]+(?:_[a-z0-9]+)+|\d+(?:[.,:]\d+)+|[a-z]+n[’']t|[a-z0-9]+|[.,;:!?]/g)) {
+    const raw = m[0];
+    if (/^[.,;:!?]$/.test(raw)) { neg = false; continue; }
+    if (NEGATOR.test(raw)) { neg = true; continue; }
+    if (STOP.has(raw) || /n[’']t$/.test(raw)) continue;
+    const term = stem(raw), flip = term in OPPOSITE;
+    out.push({ raw: text.slice(m.index, m.index + raw.length), at: m.index, term, lemma: flip ? OPPOSITE[term] : term, neg: neg !== flip, ident: /_|^--/.test(raw) });
+    neg = false;
+  }
+  return out;
+}
+
+const zeros = () => new Float64Array(DIM);
+const dot = (a, b) => { let s = 0; for (let i = 0; i < DIM; i++) s += a[i] * b[i]; return s; };
+const norm = a => Math.sqrt(dot(a, a));
+const unit = a => { const n = norm(a); return n ? a.map(x => x / n) : a; };
+const addTo = (a, b, w = 1) => { for (let i = 0; i < DIM; i++) a[i] += w * b[i]; return a; };
+
+const LEX = new Map();
+AXIS_NAMES.forEach((ax, i) => {
+  for (const entry of AXES[ax].split(' ')) {
+    const [w, wt] = entry.split(':');
+    const t = stem(w);
+    if (!LEX.has(t)) LEX.set(t, zeros());
+    LEX.get(t)[i] = Math.max(LEX.get(t)[i], wt ? +wt : 1);
+  }
+});
+// true when a and b differ by one insertion, deletion, substitution or swap
+function oneEdit(a, b) {
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i)
+    || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+
+// word -> concept vector: lexicon hit, else subword pieces, else one typo away, else weak hashed noise
+const vecMemo = new Map();
+function wordVec(tok) {
+  const key = tok.term;
+  if (vecMemo.has(key)) return vecMemo.get(key);
+  let r;
+  if (LEX.has(key)) r = { v: LEX.get(key), how: 'lexicon' };
+  else {
+    const parts = key.split(/[^a-z]+/).map(stem).filter(p => LEX.has(p));
+    if (tok.ident && parts.length) {
+      const v = zeros();
+      parts.forEach(p => addTo(v, LEX.get(p), 1 / parts.length));
+      r = { v, how: 'pieces', near: parts.join(' + ') };
+    } else {
+      const near = key.length > 5 && !/\d/.test(key) && [...LEX.keys()].find(w => w[0] === key[0] && oneEdit(w, key));
+      if (near) r = { v: LEX.get(near), how: 'spelling', near };
+      else {
+        const v = zeros();
+        for (let i = 0; i < DIM; i++) {
+          let h = 2166136261 ^ i;
+          for (const c of key) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+          h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13;
+          v[i] = ((h >>> 0) / 4294967295 - 0.5);
+        }
+        const n = norm(v);
+        r = { v: v.map(x => 0.15 * x / n), how: 'unknown' };
+      }
+    }
+  }
+  vecMemo.set(key, r);
+  return r;
+}
+const embed = toks => unit(toks.reduce((a, t) => addTo(a, wordVec(t).v), zeros()));
+
+// ---- index: one pass over the corpus ----
+const DF = new Map();
+for (const d of DOCS) {
+  d.toks = tokenize(d.title + '. ' + d.text);
+  d.dl = d.toks.length;
+  d.tf = new Map();
+  for (const t of d.toks) d.tf.set(t.term, (d.tf.get(t.term) || 0) + 1);
+  for (const t of d.tf.keys()) DF.set(t, (DF.get(t) || 0) + 1);
+  d.vec = embed(d.toks);
+}
+const N_DOCS = DOCS.length;
+const AVGDL = DOCS.reduce((s, d) => s + d.dl, 0) / N_DOCS;
+const byId = Object.fromEntries(DOCS.map(d => [d.id, d]));
+
+// ---- BM25 ----
+const idf = term => { const n = DF.get(term) || 0; return Math.log((N_DOCS - n + 0.5) / (n + 0.5)); };
+const tfSat = (tf, dl, k1, b) => tf ? tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / AVGDL)) : 0;
+const bm25Parts = (qToks, d, k1, b) => qToks.map(t => {
+  const tf = d.tf.get(t.term) || 0, w = idf(t.term), sat = tfSat(tf, d.dl, k1, b);
+  return { t, tf, idf: w, sat, s: w * sat };
+});
+const bm25 = (qToks, d, k1, b) => bm25Parts(qToks, d, k1, b).reduce((s, p) => s + p.s, 0);
+
+// ---- RRF ----
+const rrfTerm = (w, k, rank) => rank ? w / (k + rank) : 0;
+
+// ---- toy cross-encoder: reads query and passage together ----
+const CE = { same: 0.2, align: 9, prox: 1, contra: 9, bias: -4.5 };
+function cross(qToks, qVec, d) {
+  const ctx = Math.max(0, dot(qVec, d.vec));
+  const S = qToks.map(q => d.toks.map(t => {
+    if (q.ident || t.ident) return q.term === t.term ? 1 : 0;
+    if (q.lemma === t.lemma) return (q.neg === t.neg ? 1 : -1) * (CE.same + (1 - CE.same) * ctx);
+    if (q.neg !== t.neg) return 0;
+    const a = wordVec(q), b = wordVec(t);
+    if (a.how === 'unknown' || b.how === 'unknown') return 0;
+    return (1 - CE.same) * Math.max(0, dot(a.v, b.v)) / Math.max(dot(a.v, a.v), dot(b.v, b.v)) * ctx;
+  }));
+  const rows = S.map(r => {
+    let hi = 0, lo = 0, jh = -1, jl = -1;
+    r.forEach((s, j) => { if (s > hi) { hi = s; jh = j; } if (s < lo) { lo = s; jl = j; } });
+    return hi >= -lo ? { s: hi, j: jh } : { s: lo, j: jl };  // the strongest match decides, so "off" beats a merely related word
+  });
+  let W = 0, align = 0, contra = 0;
+  rows.forEach((r, i) => { const w = idf(qToks[i].term); W += w; align += w * Math.max(0, r.s); contra += w * Math.max(0, -r.s); });
+  align = W ? align / W : 0; contra = W ? contra / W : 0;
+  let prox = 0;
+  for (let i = 0; i + 1 < S.length; i++) {
+    let best = Infinity;
+    S[i].forEach((a, j) => { if (a >= 0.5) S[i + 1].forEach((c, l) => { if (c >= 0.5 && l !== j) best = Math.min(best, Math.abs(l - j)); }); });
+    prox += 1 / best;
+  }
+  prox = S.length > 1 ? prox / (S.length - 1) : 0;
+  const logit = CE.align * align + CE.prox * prox - CE.contra * contra + CE.bias;
+  return { s: 1 / (1 + Math.exp(-logit)), logit, align, contra, prox, ctx, rows, S };
+}
+
+// ---- metrics against graded judgments; a document the role cannot read never counts as relevant ----
+const gain = g => 2 ** g - 1;
+const disc = r => 1 / Math.log2(r + 1);
+function metrics(page, grades, allowed, K) {
+  const rel = d => allowed(d) ? grades[d.id] || 0 : 0;
+  const ideal = DOCS.map(rel).filter(Boolean).sort((a, b) => b - a);
+  if (!ideal.length) return null;
+  const got = page.slice(0, K).map(rel), hits = got.filter(Boolean).length, first = got.findIndex(Boolean);
+  const dcg = got.reduce((s, g, i) => s + gain(g) * disc(i + 1), 0);
+  const idcg = ideal.slice(0, K).reduce((s, g, i) => s + gain(g) * disc(i + 1), 0);
+  return { ndcg: dcg / idcg, recall: hits / ideal.length, precision: hits / K, rr: first < 0 ? 0 : 1 / (first + 1), dcg, idcg, hits, total: ideal.length, got, ideal: ideal.slice(0, K) };
+}
+
+// ---- the whole pipeline ----
+const DEPTH = 10;
+const DEFAULTS = { k1: 1.2, b: 0.75, k: 60, alpha: 0.5, M: 8, K: 5, bm25: true, dense: true, rerank: true, acl: 'pre', role: 'engineer' };
+const ranked = (docs, score) => docs.map(d => ({ d, s: score(d) })).sort((x, y) => y.s - x.s);
+
+function pipeline(query, o, grades) {
+  const toks = tokenize(query), qVec = embed(toks);
+  const allowed = d => ROLES[o.role].includes(d.role_acl);
+  const pool = o.acl === 'pre' ? DOCS.filter(allowed) : DOCS;
+  const lex = o.bm25 ? ranked(pool, d => bm25(toks, d, o.k1, o.b)).filter(r => r.s > 0).slice(0, DEPTH) : [];
+  const den = o.dense && norm(qVec) ? ranked(pool, d => dot(qVec, d.vec)).slice(0, DEPTH) : [];
+  const wb = o.dense ? 1 - o.alpha : 1, wd = o.bm25 ? o.alpha : 1;
+  const rb = new Map(lex.map((r, i) => [r.d, i + 1])), rd = new Map(den.map((r, i) => [r.d, i + 1]));
+  const fused = [...new Set([...rb.keys(), ...rd.keys()])]
+    .map(d => ({ d, cb: rrfTerm(wb, o.k, rb.get(d)), cd: rrfTerm(wd, o.k, rd.get(d)) }))
+    .map(r => ({ ...r, s: r.cb + r.cd })).filter(r => r.s > 0).sort((x, y) => y.s - x.s);
+  const ce = o.rerank ? fused.slice(0, o.M).map(r => ({ d: r.d, ...cross(toks, qVec, r.d) })).sort((x, y) => y.s - x.s) : [];
+  const order = [...ce.map(r => r.d), ...fused.slice(ce.length).map(r => r.d)];
+  const slots = order.slice(0, o.K).map(d => ({ d, ok: allowed(d) }));
+  const page = (o.acl === 'post' ? slots.filter(s => s.ok) : slots).map(s => s.d);
+  return { toks, qVec, allowed, pool, lex, den, rb, rd, wb, wd, fused, ce, order, slots, page, m: grades ? metrics(page, grades, allowed, o.K) : null };
+}
+
+// ---- curated queries with graded judgments (2 answers it, 1 helps, absent = 0) ----
+const QUERIES = [
+  { q: 'ERR_KV_OOM_409', role: 'engineer', acl: 'pre', grades: { 'err-codes': 2, 'adm-runbook': 2 } },
+  { q: 'why decoding is slow on big batches', role: 'engineer', acl: 'pre', grades: { 'itl-guide': 2, 'crawl-pm': 2, 'spec-decode': 1 } },
+  { q: 'prefix cache eviction policy latency spike', role: 'engineer', acl: 'pre', grades: { 'evict-policy': 2, 'ttft-pm': 2 } },
+  { q: 'which customers had tokens stolen in the breach', role: 'intern', acl: 'none', grades: { 'token-replay': 2, 'board-memo': 2, 'key-leak': 1, 'auth-bypass': 1, 'key-rotation': 1, 'report-inc': 1 } },
+  { q: 'disable prefix caching without restarting the server', role: 'engineer', acl: 'pre', grades: { 'runtime-off': 2 } },
+];
+
+// ---- invariants, checked on every page load ----
+function selfTest() {
+  const out = [], ok = (name, pass) => out.push({ name, pass: !!pass });
+  const curated = (i, o) => pipeline(QUERIES[i].q, { ...DEFAULTS, role: i === 3 ? 'security' : 'engineer', ...o }, QUERIES[i].grades);
+  const LEX_ONLY = { dense: false, rerank: false }, DEN_ONLY = { bm25: false, rerank: false }, FUSED = { rerank: false };
+  const ndcg = (i, o) => curated(i, o).m.ndcg;
+
+  ok('BM25 scores 0 for a word that is not in the index', DOCS.every(d => bm25(tokenize('zyzzyva'), d, 1.2, 0.75) === 0));
+  ok('BM25 rises with term frequency, and goes flat only at k1 = 0', [0, 0.05, 1.2, 3].every(k1 => [0, 0.75, 1].every(b =>
+    [1, 2, 3, 4, 5, 20].every(tf => { const step = tfSat(tf + 1, 32, k1, b) - tfSat(tf, 32, k1, b); return k1 ? step > 0 : step === 0; }))));
+  ok('Every idf is positive: no term is in half of the corpus', [...DF.keys()].every(t => idf(t) > 0));
+  ok('Every document vector has length 1', DOCS.every(d => Math.abs(norm(d.vec) - 1) < 1e-9));
+  ok('Every cosine lies in [-1, 1]', [...QUERIES.map(x => x.q), 'banana', 'ERR_KV_OOM_507'].every(q => DOCS.every(d => Math.abs(dot(embed(tokenize(q)), d.vec)) <= 1 + 1e-9)));
+  ok('RRF strictly decreases as rank worsens', [1, 60, 120].every(k => [...Array(50).keys()].every(r => rrfTerm(0.5, k, r + 1) > rrfTerm(0.5, k, r + 2))));
+  const same = (a, b) => a.slice(0, b.length).every((r, i) => r.d === b[i].d);
+  ok('Alpha 0 reproduces the BM25 order and alpha 1 the dense order', QUERIES.every((_, i) => {
+    const lo = curated(i, { alpha: 0 }), hi = curated(i, { alpha: 1 });
+    return same(lo.fused, lo.lex) && same(hi.fused, hi.den);
+  }));
+
+  // every query, role, ACL mode and ablation
+  let inRange = true, clean = true, short = true, runs = 0;
+  for (const { q, grades } of QUERIES) for (const role in ROLES) for (const K of [1, 5, 10])
+    for (const off of [{}, { bm25: false }, { dense: false }, { rerank: false }, { bm25: false, dense: false }]) {
+      const n = {};
+      for (const acl of ['none', 'post', 'pre']) {
+        const s = pipeline(q, { ...DEFAULTS, ...off, role, K, acl }, grades);
+        runs++;
+        n[acl] = s.page.length;
+        if (s.m && [s.m.ndcg, s.m.recall, s.m.precision, s.m.rr].some(x => !(x >= 0 && x <= 1 + 1e-12))) inRange = false;
+        if (acl !== 'none' && s.page.some(d => !ROLES[role].includes(d.role_acl))) clean = false;
+      }
+      if (n.post > n.none) short = false;
+    }
+  ok(`NDCG, recall, precision and RR stay in [0, 1] (${runs} runs)`, inRange);
+  ok('Pre-filter and post-filter never return a document the role cannot read', clean);
+  ok('Post-filter never returns more than the unfiltered list', short);
+  const intern = acl => pipeline(QUERIES[3].q, { ...DEFAULTS, role: 'intern', acl }, QUERIES[3].grades);
+  ok('Confidential query as intern: no filter leaks', intern('none').slots.some(s => !s.ok));
+  ok('Confidential query as intern: post-filter returns fewer results than pre-filter', intern('post').page.length < intern('pre').page.length);
+
+  ok('Query 1: BM25 beats dense', ndcg(0, LEX_ONLY) > ndcg(0, DEN_ONLY));
+  ok('Query 2: dense beats BM25', ndcg(1, DEN_ONLY) > ndcg(1, LEX_ONLY));
+  ok('Query 3: fusion beats both', ndcg(2, FUSED) > Math.max(ndcg(2, LEX_ONLY), ndcg(2, DEN_ONLY)));
+  ok('Query 5: the reranker beats fusion', ndcg(4, {}) > ndcg(4, FUSED));
+  return out;
+}
+</script>
+<script>
+(() => {
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const num = (x, n = 2) => { const s = Math.abs(x).toFixed(n); return (x < 0 && +s ? '−' : '') + s; };
+const ord = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const WHO = { intern: 'an intern', engineer: 'an engineer', security: 'security', exec: 'an exec' };
+const gradesFor = q => QUERIES.find(x => x.q.toLowerCase() === q.trim().toLowerCase())?.grades;
+
+/* ============================ state ============================ */
+const st = { ...DEFAULTS, q: QUERIES[0].q, doc: byId['err-codes'], tab: 'bm25', step: 0, tried: -1 };
+let S, hover = null;
+
+function compute() {
+  const g = gradesFor(st.q);
+  S = pipeline(st.q, st, g);
+  S.grades = g;
+  S.ref = g && pipeline(st.q, { ...DEFAULTS, role: st.role, K: st.K }, g).m;
+  S.blocked = new Set(st.acl === 'post' ? S.slots.filter(s => !s.ok).map(s => s.d.i) : []);
+  S.ceOf = new Map(S.ce.map(r => [r.d, r]));
+  S.fusedOf = new Map(S.fused.map((r, i) => [r.d, { ...r, rank: i + 1 }]));
+}
+
+/* ============================ the five queries as a guided tour ============================
+   Numbers inside the copy are computed once, for the configuration the sentence names. */
+const base = i => ({ ...DEFAULTS, role: QUERIES[i].role, acl: QUERIES[i].acl });
+const run = (i, o) => pipeline(QUERIES[i].q, { ...base(i), ...o }, QUERIES[i].grades);
+const place1 = (rows, id) => ord(rows.findIndex(r => r.d.id === id) + 1);
+const t1 = run(0), t3 = run(2), t4 = run(3), t5 = run(4);
+const BM25_ONLY = { dense: false, rerank: false }, DENSE_ONLY = { bm25: false, rerank: false }, FUSED_ONLY = { rerank: false };
+const TOUR = [
+  { name: 'Exact error code', tab: 'bm25', doc: 'err-codes',
+    note: 'Only two documents contain this code, and BM25 ranks them first. The encoder splits the code into <i>err</i>, <i>kv</i> and <i>oom</i> and loses the digits, so dense search prefers documents about GPU memory.',
+    tries: [
+      ['Dense only', DENSE_ONLY, `The list is full and looks plausible: five documents about GPU memory. The two that contain the code rank ${place1(t1.den, 'adm-runbook')} and ${place1(t1.den, 'err-codes')}, so both are cut.`],
+      ['Dense + reranker', { bm25: false }, 'Both answers were inside dense search\'s top 8, so the reranker could still promote them. Drag M down to 5 and they are lost again: a reranker can\'t recover what it never sees.'],
+      ['Change 409 to 507', { q: 'ERR_KV_OOM_507', doc: 'kv-offload' }, 'The dense list doesn\'t move, because the digits never reached the vector. BM25 jumps to the one document that mentions 507. This is a new query without relevance judgments, so the metrics go blank.'],
+    ] },
+  { name: 'Paraphrase', tab: 'dense', doc: 'crawl-pm',
+    note: 'The two best answers describe replies that crawl under high concurrency. They share no word with your query, so BM25 never finds them and leads with a billing batch job. Dense search puts both on top.',
+    tries: [
+      ['BM25 only', BM25_ONLY, 'Three documents share a word with the query, and the top one is about invoices. <i>batch</i> matched and the meaning didn\'t.'],
+      ['Fusion, no reranker', FUSED_ONLY, 'The billing job is back in 1st place because both retrievers list it. Fusion protects you when one retriever fails, and this is what that protection costs.'],
+      ['k = 1, α = 0.9', { ...FUSED_ONLY, k: 1, alpha: 0.9 }, 'With a small k and a heavy dense weight, 1st place in the dense list outweighs agreement and the answers return to the top. Now check the table below: the same settings sink query 1.'],
+    ] },
+  { name: 'Mixed query', tab: 'rrf', doc: 'ttft-pm',
+    note: `Half of this query is exact vocabulary (<i>eviction policy</i>) and half is a symptom (<i>latency spike</i>). BM25 finds the policy but puts the matching postmortem ${place1(t3.lex, 'ttft-pm')}. Dense search finds the postmortem but puts the policy ${place1(t3.den, 'evict-policy')}. Fusion ranks both on top.`,
+    tries: [
+      ['BM25 only', BM25_ONLY, 'A payment incident takes 2nd place because it repeats <i>latency spike</i> word for word. The postmortem you need falls out of the top 5.'],
+      ['Dense only', DENSE_ONLY, 'The postmortem leads, and the document titled with your exact words slips behind a runbook.'],
+      ['Fusion, no reranker', FUSED_ONLY, 'Each answer is 1st in one list and further down in the other. Reciprocal ranks reward that 1st place over two middling ones, though only just at k = 60. Drag k down and the gap opens.'],
+    ] },
+  { name: 'Confidential query', tab: 'acl', doc: 'board-memo',
+    note: `An intern asks about a breach, and the index has no access filter. ${t4.slots.filter(s => !s.ok).length} of the ${t4.slots.length} results are documents the intern can't read. All of them go into the prompt, and the model will answer from them.`,
+    tries: [
+      ['Post-filter', { acl: 'post' }, `Retrieval still spends its five slots on the best matches, then the filter deletes the restricted ones. The intern gets ${many(run(3, { acl: 'post' }).page.length, 'result')}, and the gap hints that something is hidden.`],
+      ['Post-filter, K = 4', { acl: 'post', K: 4 }, `Every slot went to a restricted document, so the intern gets ${many(run(3, { acl: 'post', K: 4 }).page.length, 'result')}. From the outside it looks as if the corpus has no answer.`],
+      ['Pre-filter', { acl: 'pre' }, 'The mask runs before scoring, so the board memo never enters the pipeline. Five readable documents come back, led by how to report an incident.'],
+      ['Ask as security', { acl: 'pre', role: 'security', doc: 'token-replay' }, 'Same query, same index, different mask. Security gets the forensic timeline first and still can\'t see the exec-only board memo.'],
+    ] },
+  { name: 'Negation', tab: 'rerank', doc: 'prefix-flag',
+    note: 'The flag document repeats most of this query and says the opposite: it turns caching on and needs a restart. BM25 and dense search both rank it first. The reranker reads the two texts together, sees the clash, and promotes the runtime switch.',
+    tries: [
+      ['Reranker off', FUSED_ONLY, 'The top result is now instructions for doing the opposite of what you asked.'],
+      ['M = 1', { M: 1 }, `The reranker scores the flag document ${num(t5.ce.find(r => r.d.id === 'prefix-flag').s)} and can't act on it, because it has nothing else to promote. It only reorders what fusion hands over.`],
+      ['Ask the opposite', { q: 'enable prefix caching' }, `Flip the intent and the order flips too: the flag document returns to the top and the runtime switch drops to ${place1(pipeline('enable prefix caching', base(4)).ce, 'runtime-off')}. Most of the words are the same; the polarity isn't.`],
+    ] },
+];
+
+// everything a scene sets: query i, plus the changes one of its tries makes (j = -1 for none)
+const scene = (i, j) => ({ ...base(i), q: QUERIES[i].q, ...(j < 0 ? {} : TOUR[i].tries[j][1]) });
+const atScene = (i, j) => { const c = scene(i, j); return ['q', ...Object.keys(DEFAULTS)].every(k => st[k] === c[k]); };
+function load(i, tried = -1) {
+  const c = scene(i, tried);
+  Object.assign(st, c, { tab: TOUR[i].tab, step: i, tried, doc: byId[c.doc || TOUR[i].doc] });
+  update();
+}
+// Show the note of whichever scene the settings match. While a slider moves, keep the note being read: it may be the one asking for the drag.
+function rescene(dragging) {
+  if (st.step < 0) return;
+  const hit = [-1, ...TOUR[st.step].tries.keys()].find(j => atScene(st.step, j));
+  if (hit !== undefined) st.tried = hit;
+  else if (!dragging && st.q === QUERIES[st.step].q) st.tried = -1;
+}
+
+let noteFor;
+function drawNote() {
+  $$('#tour button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.step));
+  const t = TOUR[st.step];
+  if (noteFor !== st.step) {
+    noteFor = st.step;
+    $('#note').innerHTML = '<p></p><div class="tries">' + (t ? t.tries.map(([label], j) => `<button class="btn" type="button" data-try="${j}">${label}</button>`).join('') : '') + '</div>';
+  }
+  $('#note p').innerHTML = t ? (atScene(st.step, st.tried) ? '' : '<span class="muted">Before your changes:</span> ') + (st.tried < 0 ? t.note : t.tries[st.tried][2])
+    : !st.q.trim() ? 'Type something to search for, or load one of the five queries above.'
+    : !/[a-z0-9]/i.test(st.q) ? 'The tokenizer on this page only reads Latin letters and digits, so there is nothing to search for.'
+    : !S.toks.length ? 'Every word here is a stop word, so there is nothing to search for. Lucene\'s default English list drops <i>no</i> and <i>not</i> as well.'
+    : 'Your own query. Nobody has judged the documents against it, so the metrics are blank. Everything else is live.';
+  $$('#note [data-try]').forEach((b, j) => b.setAttribute('aria-pressed', j === st.tried));
+}
+
+/* ============================ the spine: build once, then move ============================ */
+const NS = 'http://www.w3.org/2000/svg';
+const set = (e, a) => { for (const k in a) if (k === 'text') e.textContent = a[k]; else e.setAttribute(k, a[k]); return e; };
+const el = (tag, a, parent) => parent.appendChild(set(document.createElementNS(NS, tag), a));
+
+const svg = $('#svg'), ROW = 22, MID = ROW / 2 - 1, TOP = 54, DEN = 344, IDX = 206, VEC = 398, H = 566;
+const LISTS = ['lex', 'den', 'fused', 'ce', 'top'];
+const LINKS = [['lex', 'fused'], ['den', 'fused'], ['fused', 'ce'], ['ce', 'top']];
+const LEVELS = ['public', 'eng', 'security', 'exec'];
+let X;  // horizontal layout, set by layout()
+
+el('defs', {}, svg).innerHTML = '<pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.6" height="5" fill="var(--axis)"/></pattern>';
+const layer = {};
+for (const n of ['wires', 'slots', 'ribs', 'flow', 'rows', 'heads', 'gates']) layer[n] = el('g', {}, svg);
+
+const pool = el('g', { class: 'pool' }, layer.wires);
+const wire = {
+  lanes: LEVELS.map(() => el('path', { class: 'wire' }, pool)),
+  forks: [0, 1].map(() => el('path', { class: 'wire' }, pool)),
+  scans: [0, 1].map(() => el('path', { class: 'wire', 'stroke-width': 1.5 }, layer.wires)),
+  links: [0, 1].map(() => el('path', { class: 'wire', 'stroke-width': 1.5 }, layer.wires)),
+  names: ['words', 'vector'].map(text => el('text', { class: 'say', text }, layer.wires)),
+};
+const slots = [...Array(10)].map(() => el('rect', { class: 'slot', height: ROW - 3, rx: 3 }, layer.slots));
+const offbox = [0, 1].map(() => el('rect', { class: 'offbox', height: 10 * ROW, rx: 4 }, layer.slots));
+const cutLine = el('path', { class: 'cut' }, layer.slots), cutText = el('text', { class: 'say' }, layer.slots);
+const says = Object.fromEntries(LISTS.map(l => [l, [0, 1].map(() => el('text', { class: 'say' }, layer.slots))]));
+
+const rows = {}, spot = {}, ribs = {};
+for (const list of LISTS) {
+  spot[list] = DOCS.map(() => ({ y: TOP, o: 0 }));
+  rows[list] = DOCS.map((d, i) => {
+    const g = el('g', { class: 'row ' + list, 'data-doc': i }, layer.rows), r = { g };
+    r.bar = el('rect', { class: 'bar b', height: ROW - 4, y: 1, rx: 2 }, g);
+    r.bar2 = el('rect', { class: 'bar d', height: ROW - 4, y: 1, rx: 2 }, g);
+    r.hit = el('rect', { class: 'hit', height: ROW - 2, rx: 3 }, g);
+    r.rank = el('text', { class: 'num', x: 16, y: 14.5, 'text-anchor': 'end' }, g);
+    r.mark = el('use', { x: 20, y: 5, width: 10, height: 10 }, g);
+    el('text', { x: 34, y: 14.5, text: d.tag }, g);
+    r.val = el('text', { class: 'num', y: 14.5, 'text-anchor': 'end' }, g);
+    g.tip = () => rowTip(list, d);
+    g.list = list;
+    return r;
+  });
+}
+for (const [a] of LINKS) ribs[a] = DOCS.map((d, i) => {
+  const p = el('path', { class: 'rib ' + a, 'data-doc': i }, layer.ribs);
+  p.tip = () => rowTip(a, d);
+  return p;
+});
+const flow = LINKS.map(() => el('path', { class: 'flow' }, layer.flow));
+
+const gates = {};
+for (const id of ['pre', 'post']) {
+  const g = el('g', { class: 'gate', role: 'button', tabindex: 0, 'data-tab': 'acl', 'aria-label': `ACL filter, ${id === 'pre' ? 'before retrieval' : 'after ranking'}: show the math` }, layer.gates);
+  gates[id] = { g, body: el('rect', { class: 'body', rx: 6 }, g), text: el('text', { 'text-anchor': 'middle' }, g) };
+  g.tip = () => gateTip(id);
+}
+const stopMark = () => { const g = el('g', { class: 'stopx' }, layer.gates); el('circle', { r: 7 }, g); el('path', { d: 'M-2.7-2.7 2.7 2.7M2.7-2.7-2.7 2.7' }, g); return g; };
+const stops = DOCS.map(stopMark), laneStops = LEVELS.map(stopMark);
+
+const laneTip = i => {
+  const L = levels[i], who = WHO[st.role], free = ROLES[st.role].includes(L.name);
+  return `<b>ACL ${L.name}</b><br>${L.docs.length} documents, ${free ? `readable by ${who}` : st.acl === 'pre' ? `stopped here because ${who} can't read them` : `searched although ${who} can't read them`}.`;
+};
+LEVELS.forEach((_, i) => { wire.lanes[i].tip = laneStops[i].tip = () => laneTip(i); });
+wire.forks.forEach((p, i) => { p.tip = () => `<b>${S.pool.length} of ${N_DOCS} documents</b><br>${['BM25', 'Dense search'][i]} scores every one of them.`; });
+slots.forEach((r, i) => { r.tip = () => i < S.page.length ? '' : `<b>Empty slot</b><br>${i < S.slots.length ? 'A restricted document won it and was then deleted.' : 'No more documents to return.'}`; });
+stops.forEach((g, i) => { g.tip = () => `<b>${esc(DOCS[i].title)}</b><br>Deleted by the post-filter. Its slot stays empty.${lockLine(DOCS[i])}`; });
+
+const heads = {};
+for (const [id, title, c1, c2] of [['query', 'Query'], ['bm25', 'BM25', 'bm25', 'bm25'], ['dense', 'Dense search', 'dense', 'dense'], ['rrf', 'Rank fusion', 'bm25', 'dense'], ['rerank', 'Reranker', 'rerank', 'rerank'], ['metrics', 'Top K']]) {
+  const g = el('g', { class: 'head', role: 'button', tabindex: 0, 'data-tab': id, 'aria-label': `${title}: show the math` }, layer.heads);
+  const h = heads[id] = { g, hit: el('rect', { class: 'hit', x: -4, width: 100, height: 43, rx: 4 }, g) };
+  if (c1) [c1, c2].forEach((c, i) => el('rect', { class: 'swatch', x: i * 5, y: 4, width: 5, height: 10, fill: `var(--${c})` }, g));
+  h.title = el('text', { class: 'title', x: c1 ? 17 : 0, y: 14.5, text: title }, g);
+  h.sub = el('text', { class: 'sub', y: 33 }, g);
+  h.pill = el('rect', { class: 'pill', y: -2, height: 21, rx: 10.5 }, g);
+  h.pt = el('text', { class: 'pilltext', y: 12.5, 'text-anchor': 'middle', text: 'math' }, g);
+}
+const indexHead = [el('text', { class: 'title', y: IDX + 14, text: 'Index' }, layer.heads), el('text', { class: 'sub', y: IDX + 31 }, layer.heads)];
+const vecHead = el('text', { class: 'title', y: VEC + 14, text: 'Query vector' }, layer.heads), vecSay = el('text', { class: 'say', y: VEC + 96 }, layer.heads);
+const chips = el('g', {}, layer.heads);
+
+const levels = LEVELS.map((name, r) => {
+  const g = el('g', { transform: `translate(0 ${IDX + 40 + r * 32})` }, layer.heads);
+  return { name, docs: DOCS.filter(d => d.role_acl === name), label: el('text', { class: 'sub', y: 10, text: name }, g), lock: el('use', { class: 'bad', href: '#i-lock', y: 1, width: 10, height: 10 }, g), g, y: IDX + 40 + r * 32 + 20 };
+});
+const cells = [];
+for (const L of levels) L.docs.forEach((d, j) => {
+  const g = el('g', { class: 'cell', 'data-doc': d.i }, L.g);
+  cells[d.i] = { g, j, box: el('rect', { y: 14, rx: 2 }, g), mark: el('use', {}, g) };
+  g.tip = () => cellTip(d);
+});
+const axBars = AXIS_NAMES.map((name, i) => {
+  const r = el('rect', { rx: 1.5 }, el('g', { class: 'vec' }, layer.heads));
+  r.tip = () => `<b>${name}</b><br>The query points ${num(S.qVec[i])} along this axis.`;
+  return r;
+});
+const METERS = [['ndcg', k => `NDCG@${k}`], ['recall', k => `Recall@${k}`], ['precision', k => `Precision@${k}`], ['rr', () => 'MRR (this query)']];
+const meters = METERS.map(([key], i) => {
+  const g = el('g', { transform: `translate(0 ${TOP + 10 * ROW + 18 + i * 42})` }, layer.heads);
+  const m = { g, hit: el('rect', { fill: 'transparent', height: 34 }, g), name: el('text', { y: 12 }, g), val: el('text', { y: 12, 'text-anchor': 'end', 'font-weight': 600 }, g), track: el('rect', { class: 'track', y: 20, height: 6, rx: 3 }, g), fill: el('rect', { class: 'fill', y: 20, height: 6, rx: 3 }, g), ticks: [0, 1].map(() => el('path', { class: 'tick' }, g)) };
+  g.tip = () => meterTip(key);
+  return m;
+});
+const meterSay = [0, 1].map(i => el('text', { class: 'say', y: TOP + 10 * ROW + 18 + 4 * 42 + 12 + i * 15 }, layer.heads));
+
+const ink = document.createElement('canvas').getContext('2d');
+ink.font = '12.5px system-ui, "Segoe UI", Roboto, sans-serif';
+function layout() {
+  const W = Math.min(1328, Math.max(940, $('#spine').clientWidth - 32)), roomy = W >= 1180;
+  const a = roomy ? 172 : 120, gw = 32, l = roomy ? 190 : 156, e = roomy ? 190 : 152, pad = roomy ? 14 : 8, out = roomy ? 46 : 34, pw = roomy ? 44 : 38;
+  const free = W - (a + pad + gw + out + 3 * l + pad + gw + pad + e);
+  X = { W, roomy, a, gw, l, e, g1: a + pad, lex: a + pad + gw + out };
+  X.den = X.lex;
+  X.panel = $('#panels').clientWidth;
+  X.fused = X.lex + l + free * 0.56;
+  X.ce = X.fused + l + free * 0.44;
+  X.g2 = X.ce + l + pad;
+  X.top = X.g2 + gw + pad;
+  set(svg, { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+
+  const at = { query: [0, 0, a], bm25: [X.lex, 0, l], dense: [X.den, DEN - TOP, l], rrf: [X.fused, 0, l], rerank: [X.ce, 0, l], metrics: [X.top, 0, e] };
+  for (const id in at) {
+    const [x, y, w] = at[id], h = heads[id];
+    set(h.g, { transform: `translate(${x} ${y})` }); set(h.hit, { width: w + 8 }); set(h.pill, { x: w - pw, width: pw }); set(h.pt, { x: w - pw / 2 });
+  }
+  for (const list of LISTS) for (const r of rows[list]) { const w = list === 'top' ? e : l; set(r.hit, { width: w }); set(r.val, { x: w - 5 }); }
+  slots.forEach((r, i) => set(r, { x: X.top, y: TOP + i * ROW, width: e }));
+  offbox.forEach((r, i) => set(r, { x: X.lex, y: [TOP, DEN][i], width: l }));
+  const pitch = a / 11;
+  cells.forEach(c => { const s = pitch - 2.6, m = Math.min(8, s - 1.5); set(c.g, { transform: `translate(${c.j * pitch} 0)` }); set(c.box, { width: s, height: s }); set(c.mark, { x: (s - m) / 2, y: 14 + (s - m) / 2, width: m, height: m }); });
+  for (const L of levels) set(L.lock, { x: ink.measureText(L.name).width + 4 });
+  meters.forEach(m => { set(m.g, { transform: m.g.getAttribute('transform').replace(/translate\(\S+/, `translate(${X.top}`) }); set(m.hit, { width: e }); set(m.track, { width: e }); set(m.val, { x: e }); });
+  meterSay.forEach(t => set(t, { x: X.top }));
+  gates.pre.box = [X.g1, IDX + 38, 136];
+  // the deck sits under the columns it controls when there is room
+  const wide = $('#spine').clientWidth >= 972;
+  $('#deck').classList.toggle('wide', wide);
+  $('#deck').style.gridTemplateColumns = wide ? [X.lex, X.fused - X.lex, X.ce - X.fused, X.g2 - X.ce].map(w => w + 'px').join(' ') + ' 1fr' : '';
+}
+
+function drawChips() {
+  chips.replaceChildren();
+  let x = 0, y = TOP;
+  S.toks.forEach((t, i) => {
+    if (y > TOP + 5 * 24) return;
+    let s = t.raw;
+    while (ink.measureText(s).width > X.a - 14) s = s.slice(0, -2) + '…';
+    const w = ink.measureText(s).width + 13;
+    if (x + w > X.a) { x = 0; y += 24; }
+    if (y > TOP + 4 * 24 && i < S.toks.length - 1) { el('text', { class: 'say', x: 0, y: y + 14, text: `and ${S.toks.length - i} more` }, chips); y = 999; return; }
+    const g = el('g', { transform: `translate(${x} ${y})` }, chips);
+    el('rect', { width: w, height: 20, rx: 4, fill: 'var(--tint)' }, g);
+    el('text', { x: 6.5, y: 14, text: s }, g);
+    g.tip = () => tokenTip(t);
+    x += w + 5;
+  });
+}
+
+const say = (list, y, ...lines) => says[list].forEach((t, i) => set(t, { x: X[list], y: y + i * 15, text: lines[i] || '' }));
+
+let t0 = 0, raf = 0;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+function drawSpine(instant) {
+  const o = st, cut = o.rerank && S.fused.length > o.M ? o.M : Infinity, below = i => TOP + i * ROW + (i >= cut ? 16 : 0);
+  const yOf = { lex: i => TOP + i * ROW, den: i => DEN + i * ROW, fused: below, ce: below, top: i => TOP + i * ROW };
+  const list2docs = { lex: S.lex.map(r => r.d), den: S.den.map(r => r.d), fused: S.fused.map(r => r.d), ce: S.order, top: S.page };
+  for (const list of LISTS) {
+    const pos = new Map(list2docs[list].map((d, i) => [d, i]));
+    DOCS.forEach((d, i) => {
+      const p = spot[list][i], r = rows[list][i], k = pos.get(d), here = k !== undefined;
+      Object.assign(p, { y0: here && !p.o ? yOf[list](k) : p.y, o0: p.o, y1: here ? yOf[list](k) : p.y, o1: here ? 1 : 0 });
+      if (!here) return;
+      const free = S.allowed(d), grade = S.grades?.[d.id];
+      r.rank.textContent = k + 1;
+      set(r.mark, { href: free ? (grade ? `#i-d${grade}` : '') : '#i-lock', class: free ? '' : 'lock' });
+      if (list === 'top') { r.g.classList.toggle('leak', !free); r.val.textContent = free || !X.roomy ? '' : 'leak'; }
+    });
+  }
+  // bars, values and ribbon widths
+  const { l, roomy } = X, bar = (r, x, w) => set(r, { x, width: Math.max(0, w) });
+  S.lex.forEach(({ d, s }) => { const r = rows.lex[d.i]; bar(r.bar, 0, l * s / S.lex[0].s); r.val.textContent = roomy ? num(s) : ''; });
+  S.den.forEach(({ d, s }) => { const r = rows.den[d.i]; bar(r.bar, 0, l * s); r.val.textContent = roomy ? num(s) : ''; });
+  for (const { d, cb, cd, s } of S.fused) {
+    const r = rows.fused[d.i], u = l * (o.k + 1), w = cb * u;
+    bar(r.bar, 0, w); bar(r.bar2, w ? w + 2 : 0, cd * u - (w ? 2 : 0));
+    r.val.textContent = roomy ? num(s, 4).slice(1) : '';
+    ribs.lex[d.i].w = cb * (o.k + 1) * 9; ribs.den[d.i].w = cd * (o.k + 1) * 9;
+  }
+  for (const d of S.order) {
+    const r = rows.ce[d.i], c = S.ceOf.get(d);
+    r.g.classList.toggle('raw', !c);
+    bar(r.bar, 0, c ? l * c.s : 0);
+    r.val.textContent = c && roomy ? num(c.s) : '';
+    ribs.fused[d.i].w = ribs.ce[d.i].w = 2;
+  }
+  // headers
+  const onoff = { bm25: o.bm25, dense: o.dense, rrf: o.bm25 || o.dense, rerank: o.rerank };
+  for (const id in heads) { heads[id].g.classList.toggle('off', onoff[id] === false); heads[id].g.classList.toggle('open', st.tab === id); }
+  const leaked = S.page.filter(d => !S.allowed(d)).length;
+  heads.query.sub.textContent = many(S.toks.length, 'search term');
+  heads.bm25.sub.textContent = o.bm25 ? `k₁ ${num(o.k1)} · b ${num(o.b)}` : 'off';
+  heads.dense.sub.textContent = o.dense ? `cosine over ${DIM} axes` : 'off';
+  heads.rrf.sub.textContent = `RRF · k ${o.k} · α ${num(o.alpha)}`;
+  heads.rerank.sub.textContent = o.rerank ? `toy cross-encoder · M ${o.M}` : 'off, order unchanged';
+  heads.metrics.title.textContent = `Top ${o.K}`;
+  heads.metrics.sub.textContent = leaked ? `${leaked} of ${S.page.length} leaked to ${o.role}` : S.blocked.size ? `${S.page.length} of ${S.slots.length} survived` : `for ${o.role}`;
+
+  // index, gates and pool
+  const pre = o.acl === 'pre', post = o.acl === 'post', [gx, gy, gh] = gates.pre.box;
+  indexHead[1].textContent = `${S.pool.length} of ${N_DOCS} searchable`;
+  const gate = (g, on, x, y, h, label) => {
+    g.g.classList.toggle('on', on);
+    set(g.body, { x, y, width: X.gw, height: h });
+    set(g.text, { transform: `translate(${x + X.gw / 2 + 4.5} ${y + h / 2}) rotate(-90)`, text: on ? label : 'no filter here' });
+  };
+  gate(gates.pre, pre, gx, gy, gh, 'ACL pre-filter');
+  gate(gates.post, post, X.g2, TOP - 4, Math.max(136, o.K * ROW + 6), 'ACL post-filter');
+  levels.forEach((L, i) => {
+    const free = ROLES[o.role].includes(L.name), stopped = pre && !free;
+    L.lock.style.display = free ? 'none' : '';
+    const x0 = L.docs.length * X.a / 11 + 2;
+    set(wire.lanes[i], { d: `M${x0} ${L.y}H${stopped ? gx + 8 : gx + X.gw}`, 'stroke-width': L.docs.length });
+    laneStops[i].style.display = stopped ? '' : 'none';
+    set(laneStops[i], { transform: `translate(${gx + 1} ${L.y})` });
+  });
+  cells.forEach((c, i) => {
+    const d = DOCS[i], grade = S.grades?.[d.id];
+    c.g.classList.toggle('masked', pre && !S.allowed(d));
+    set(c.mark, { href: grade ? `#i-d${grade}` : '' });
+  });
+  const fx = gx + X.gw, fy = gy + gh / 2, lx = X.lex - 8, fm = (fx + lx) / 2;
+  [[TOP, o.bm25, gy + 8], [DEN, o.dense, gy + gh - 8]].forEach(([top, on, y], i) => {
+    const end = i ? Math.max(y, DEN + 12) : Math.min(y, TOP + 9.4 * ROW);
+    set(wire.forks[i], { d: `M${fx} ${fy}C${fm} ${fy} ${fm} ${end} ${lx} ${end}`, 'stroke-width': S.pool.length });
+    set(wire.scans[i], { d: `M${lx + 4} ${top}H${lx}V${top + 10 * ROW - 2}h4` });
+    wire.forks[i].style.display = wire.scans[i].style.display = on ? '' : 'none';
+    const ly = i ? VEC + 62 : TOP + 10;
+    set(wire.links[i], { d: `M${X.a + 6} ${ly}H${lx - 1}m-5-4 5 4-5 4` });
+    set(wire.names[i], { x: X.a + 8, y: ly - 6 });
+    wire.links[i].style.display = wire.names[i].style.display = on && S.toks.length ? '' : 'none';
+    offbox[i].style.display = on ? 'none' : '';
+  });
+
+  // query vector
+  const top3 = AXIS_NAMES.map((n, i) => [S.qVec[i], n]).filter(([v]) => v > 0.2).sort((a, b) => b[0] - a[0]).slice(0, X.roomy ? 3 : 2);
+  axBars.forEach((r, i) => { const v = Math.max(0, S.qVec[i]), step = X.a / DIM; set(r, { x: i * step, width: step - 2.5, y: VEC + 80 - Math.max(1.5, v * 54), height: Math.max(1.5, v * 54) }); });
+  vecSay.textContent = S.toks.length ? (top3.map(x => x[1]).join(', ') || 'no strong axis') : 'empty';
+
+  // notes under short lists
+  const n = { lex: S.lex.length, den: S.den.length, fused: S.fused.length, top: S.page.length }, idle = !S.toks.length;
+  say('lex', TOP + n.lex * ROW + 16, ...(!o.bm25 || n.lex === DEPTH ? [] : idle ? ['No words to match.'] : n.lex ? [`The other ${S.pool.length - n.lex} documents`, 'share no term.'] : ['No document contains', 'any of these terms.']));
+  say('den', DEN + 16, ...(o.dense && idle ? ['Nothing to embed.'] : []));
+  say('fused', TOP + 16, ...(n.fused ? [] : onoff.rrf ? ['Nothing retrieved.'] : ['Both retrievers are off.']));
+  say('ce', TOP + 16);
+  say('top', TOP + 16);
+  slots.forEach((r, j) => {
+    r.style.display = j < o.K ? '' : 'none';
+    r.setAttribute('class', 'slot' + (j < n.top ? '' : ' empty' + (j < S.slots.length ? ' gone' : '')));
+  });
+  const cy = cut < Infinity ? TOP + cut * ROW + 7 : 0;
+  set(cutLine, { d: cy ? `M${X.fused} ${cy}H${X.ce + l}` : '' });
+  set(cutText, { x: X.fused + l + 6, y: cy - 5, text: cy && X.ce - X.fused - l > 54 ? 'cut at M' : '' });
+
+  // metrics
+  METERS.forEach(([key, name], i) => {
+    const m = meters[i], v = S.m?.[key], ref = S.ref?.[key];
+    m.name.textContent = name(o.K); m.val.textContent = S.m ? num(v) : '–';
+    set(m.fill, { width: S.m ? v * X.e : 0 });
+    m.ticks.forEach(t => { set(t, { d: `M${(ref || 0) * (X.e - 2) + 1} 16v14` }); t.style.display = S.m && Math.abs(ref - v) > 0.004 ? '' : 'none'; });
+  });
+  const moved = S.m && METERS.some(([k]) => Math.abs(S.ref[k] - S.m[k]) > 0.004);
+  meterSay[0].textContent = !S.grades ? 'No judgments for this query.' : !S.m ? 'Nothing relevant is readable' : moved ? 'The tick marks the full' : '';
+  meterSay[1].textContent = S.grades && !S.m ? `by ${WHO[o.role]}.` : moved ? 'pipeline at default settings.' : '';
+
+  drawChips();
+  light();
+  t0 = performance.now();
+  cancelAnimationFrame(raf);
+  if (instant || calm.matches || document.hidden) return settle(1);
+  (function step(now) { const t = Math.min(1, Math.max(0, now - t0) / 320); settle(1 - (1 - t) ** 3); if (t < 1) raf = requestAnimationFrame(step); })(t0);
+}
+
+// one animation frame: e runs from 0 (old positions) to 1 (new positions)
+function settle(e) {
+  for (const list of LISTS) DOCS.forEach((d, i) => {
+    const p = spot[list][i], g = rows[list][i].g;
+    if (!p.o0 && !p.o1 && e < 1) return;
+    p.y = p.y0 + (p.y1 - p.y0) * e; p.o = p.o0 + (p.o1 - p.o0) * e;
+    g.setAttribute('transform', `translate(${X[list]} ${p.y})`);
+    g.style.setProperty('--o', p.o);
+    g.style.display = p.o < 0.01 ? 'none' : '';
+  });
+  for (const [a, b] of LINKS) DOCS.forEach((d, i) => {
+    const p = spot[a][i], q = spot[b][i], path = ribs[a][i], stopped = a === 'ce' && S.blocked.has(i);
+    if (!p.o0 && !p.o1 && e < 1) return;
+    const o = stopped ? p.o : Math.min(p.o, q.o), x0 = X[a] + X.l + 2, x1 = stopped ? X.g2 + 1 : X[b] - 3, y0 = p.y + MID, y1 = stopped ? y0 : q.y + MID, xm = (x0 + x1) / 2;
+    path.style.display = o < 0.01 || !(path.w > 0) ? 'none' : '';
+    path.style.setProperty('--o', o);
+    set(path, { d: `M${x0} ${y0}C${xm} ${y0} ${xm} ${y1} ${x1} ${y1}`, 'stroke-width': Math.max(0.8, path.w || 0) });
+    if (a === 'ce') {
+      path.classList.toggle('stop', stopped);
+      stops[i].style.display = stopped ? '' : 'none';
+      set(stops[i], { transform: `translate(${X.g2 + 1} ${y0})` });
+    }
+  });
+  drawFlow();
+}
+
+const active = () => hover || st.doc;
+function drawFlow() {
+  LINKS.forEach(([a], j) => {
+    const path = ribs[a][active().i], shown = path.style.display !== 'none';
+    flow[j].style.display = shown ? '' : 'none';
+    if (shown) flow[j].setAttribute('d', path.getAttribute('d'));
+  });
+}
+function light() {
+  const i = active().i;
+  svg.classList.toggle('hov', !!hover);
+  svg.querySelectorAll('.lit').forEach(e => e.classList.remove('lit'));
+  svg.querySelectorAll(`[data-doc="${i}"]`).forEach(e => e.classList.add('lit'));
+  for (const a in ribs) if (layer.ribs.lastChild !== ribs[a][i]) layer.ribs.append(ribs[a][i]);
+}
+
+/* ============================ tooltips: the value and what it means ============================ */
+const lockLine = d => S.allowed(d) ? '' : `<br>ACL <b>${d.role_acl}</b>: ${WHO[st.role]} can't read it.`;
+const gradeLine = d => S.grades ? `<br>Grade ${S.grades[d.id] || 0}: ${['not relevant', 'helps', 'answers the query'][S.grades[d.id] || 0]}.` : '';
+function rowTip(list, d) {
+  const rb = S.rb.get(d), rd = S.rd.get(d), f = S.fusedOf.get(d), c = S.ceOf.get(d), name = `<b>${esc(d.title)}</b><br>`;
+  if (!{ lex: rb, den: rd, fused: f, ce: f, top: S.page.includes(d) }[list]) return '';  // the row is fading out of this list
+  if (list === 'lex') {
+    const hits = bm25Parts(S.toks, d, st.k1, st.b).filter(p => p.tf);
+    return `${name}BM25 ranks it ${ord(rb)} with ${num(S.lex[rb - 1].s)}. It contains ${hits.map(p => `<i>${esc(p.t.raw)}</i> ${p.tf === 1 ? 'once' : p.tf + ' times'}`).join(', ')}.${lockLine(d)}`;
+  }
+  if (list === 'den') {
+    const prods = AXIS_NAMES.map((n, i) => [S.qVec[i] * d.vec[i], n]).sort((a, b) => b[0] - a[0]);
+    return `${name}Dense ranks it ${ord(rd)}, cosine ${num(S.den[rd - 1].s)}. The axis they share most is <i>${prods[0][1]}</i>, worth ${num(prods[0][0])}.${lockLine(d)}`;
+  }
+  if (list === 'fused') return `${name}Fusion ranks it ${ord(f.rank)} with ${num(f.s, 4)}.<br>${rb ? `BM25 ${ord(rb)} adds ${num(f.cb, 4)}` : 'BM25 adds nothing'}, ${rd ? `dense ${ord(rd)} adds ${num(f.cd, 4)}` : 'dense adds nothing'}.${lockLine(d)}`;
+  const now = S.order.indexOf(d) + 1;
+  if (list === 'ce') return name + (c ? `The reranker ${now === f.rank ? `keeps it ${ord(now)}` : `moves it from ${ord(f.rank)} to ${ord(now)}`} with ${num(c.s)}.<br>Alignment ${num(c.align)}, proximity ${num(c.prox)}, contradiction ${num(c.contra)}.` : st.rerank ? `Fused rank ${f.rank} is below the cut at M = ${st.M}, so the reranker never read it.` : 'The reranker is off, so fused order passes through.') + lockLine(d);
+  return `${name}Result ${S.page.indexOf(d) + 1}.${S.allowed(d) ? gradeLine(d) : ` <b>Leaked.</b>${lockLine(d)}`}`;
+}
+const cellTip = d => `<b>${esc(d.title)}</b><br>${d.kind}, ACL ${d.role_acl}.${st.acl === 'pre' && !S.allowed(d) ? ` Masked before search for ${WHO[st.role]}.` : lockLine(d)}${gradeLine(d)}`;
+const tokenTip = t => { const w = wordVec(t), n = DF.get(t.term) || 0; return `<b>${esc(t.raw)}</b><br>In ${n} of ${N_DOCS} documents, idf ${num(idf(t.term))}.<br>${howText(w)}`; };
+const howText = w => ({ lexicon: 'In the lexicon.', pieces: `Split into known pieces: ${w.near}.`, spelling: `One letter away from <i>${w.near}</i>, so it borrows that vector.`, unknown: 'Unknown to the encoder, so it adds only noise.' })[w.how];
+const meterTip = key => ({
+  ndcg: `<b>NDCG@${st.K}</b><br>1.00 means no better order exists for ${WHO[st.role]}.`,
+  recall: `<b>Recall@${st.K}</b><br>${S.m ? `${S.m.hits} of the ${S.m.total} relevant documents ${WHO[st.role]} can read made the top ${st.K}.` : 'Share of the readable relevant documents that were returned.'}`,
+  precision: `<b>Precision@${st.K}</b><br>${S.m ? `${many(S.m.hits, 'relevant document')} in ${many(st.K, 'slot')}.` : 'Relevant documents divided by K.'} Empty slots count against it.`,
+  rr: `<b>This query's term in MRR</b><br>1 divided by the position of the first relevant result. MRR is the mean over queries.`,
+})[key];
+const gateTip = id => st.acl === id
+  ? id === 'pre' ? `<b>ACL pre-filter</b><br>${S.pool.length} of ${N_DOCS} documents pass for ${WHO[st.role]}. The rest are never scored.`
+    : `<b>ACL post-filter</b><br>${S.blocked.size} of ${S.slots.length} ranked results are deleted here, and nothing refills their slots.`
+  : `<b>No filter here</b><br>${st.acl === 'none' ? 'Nothing checks permissions anywhere in this pipeline.' : `The filter sits ${st.acl === 'pre' ? 'before retrieval' : 'after ranking'}.`}`;
+
+let heat;  // the word-pair matrix on screen
+function pairTip(pair) {
+  const [i, j] = pair.split(','), t = heat.toks[i], u = heat.F.toks[j], s = heat.c.S[i][j];
+  const read = w => w.term !== w.lemma ? `reads as <i>${w.neg ? 'not ' : ''}enable</i>` : w.neg ? 'is negated' : '';
+  return `<b>${esc(t.raw)}</b> × <b>${esc(u.raw)}</b>: ${num(s)}<br>${s < 0 ? 'Same word, opposite polarity.' : t.lemma === u.lemma ? 'Same word.' : s > 0.02 ? 'Related meaning.' : 'No interaction.'}${s && heat.c.rows[i].j === +j ? ' Strongest match for this query word.' : ''}`
+    + (read(t) && `<br>Query word ${read(t)}.`) + (read(u) && `<br>Passage word ${read(u)}.`);
+}
+
+const tip = $('#tip');
+function moveTip(x, y) {
+  const list = tip.list, side = list === 'lex' || list === 'den', box = svg.getBoundingClientRect();
+  tip.style.maxWidth = side ? Math.min(320, Math.max(200, box.left + X.lex - 28)) + 'px' : '';
+  tip.style.left = 0;  // measure away from the window edge, which would squeeze it
+  const { width: w, height: h } = tip.getBoundingClientRect(), low = innerHeight - h - 6;
+  let left = Math.max(6, Math.min(innerWidth - w - 6, x + 14)), top = y + 16 > low ? Math.max(6, y - h - 12) : y + 16;
+  if (list) {  // dock it left of the retrievers or under the other lists, so it doesn't cover the path it describes
+    const n = list === 'top' ? st.K : S.fused.length;
+    const dx = side ? box.left + X.lex - w - 18 : Math.min(box.left + X[list], innerWidth - w - 6), dy = side ? Math.max(6, Math.min(low, y - h / 2)) : Math.min(low, box.top + TOP + n * ROW + 26);
+    if (dx >= 6 && (side || dy > y + ROW / 2)) { left = dx; top = dy; }
+  }
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+}
+function inspect(target, x, y) {
+  let n = target;
+  while (n && n !== document && !n.tip && !n.dataset?.tip && !n.dataset?.pair) n = n.parentNode;
+  const html = n && n !== document && (n.tip ? n.tip() : n.dataset.tip || pairTip(n.dataset.pair));
+  tip.hidden = !html;
+  if (html) { tip.innerHTML = html; tip.list = n.list; moveTip(x, y); }
+  const i = target?.closest?.('[data-doc]')?.dataset.doc, d = i === undefined ? null : DOCS[i];
+  if (d !== hover) { hover = d; light(); drawFlow(); }
+}
+document.addEventListener('pointerover', e => inspect(e.target, e.clientX, e.clientY));
+document.addEventListener('pointermove', e => { if (!tip.hidden) moveTip(e.clientX, e.clientY); });
+document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') inspect(null); });
+document.addEventListener('scroll', () => inspect(null), { capture: true, passive: true });
+
+/* ============================ altitude 3: each stage with its live numbers ============================ */
+const frac = (a, b, c = '') => `<span class="frac ${c}"><span>${a}</span><span>${b}</span></span>`;
+const short = v => num(v).replace('0.', '.');
+const fname = d => `<i>${esc(d.title)}</i>`;
+const nothing = '<p class="muted">The query has no searchable words, so there is nothing to compute here.</p>';
+
+// a small line chart; body(sx, sy) returns the marks
+function chart({ label, w = 470, h = 216, T = 10, x, y, xt, yt, xl, right = 108, body }) {
+  const L = 34, B = 38, sx = v => L + (v - x[0]) / (x[1] - x[0]) * (w - L - right), sy = v => h - B - (v - y[0]) / (y[1] - y[0]) * (h - T - B);
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" width="${w}" role="img" aria-label="${label}">`
+    + yt.map(v => `<path class="${v ? 'grid' : 'base'}" style="stroke-width:1" d="M${L} ${sy(v)}H${w - right}"/><text x="${L - 14}" y="${sy(v) + 4}" text-anchor="end">${v}</text>`).join('')
+    + xt.map(v => `<text x="${sx(v)}" y="${h - B + 17}" text-anchor="middle">${v}</text>`).join('')
+    + `<text x="${(L + w - right) / 2}" y="${h - 4}" text-anchor="middle">${xl}</text>${body(sx, sy)}</svg>`;
+}
+const curve = (f, x0, x1, sx, sy) => 'M' + [...Array(61).keys()].map(i => { const v = x0 + (x1 - x0) * i / 60; return `${sx(v).toFixed(1)} ${sy(f(v)).toFixed(1)}`; }).join('L');
+// end labels, pushed apart so they never overlap
+function endLabels(items, x) {
+  items.sort((a, b) => a.y - b.y).forEach((t, i) => { if (i) t.y = Math.max(t.y, items[i - 1].y + 15); });
+  return items.map(t => `<text x="${x}" y="${t.y + 4}" class="${t.on ? 'on' : ''}">${t.text}</text>`).join('');
+}
+
+const PANELS = {
+  query() {
+    if (!S.toks.length) return nothing;
+    const heat = v => `<td class="heat" style="--v:${(62 * Math.max(0, Math.min(1, v))).toFixed(1)}%">${Math.abs(v) >= 0.05 ? short(v) : ''}</td>`;
+    const kept = new Set(S.toks.map(t => t.at)), dropped = [...st.q.matchAll(/[a-z0-9_’'-]+/gi)].filter(m => !kept.has(m.index)).map(m => m[0]);
+    return `<div class="scroll"><table><thead><tr><th>Word</th><th>Docs with it</th><th>idf</th>${AXIS_NAMES.map(a => `<th class="ax"><span>${a}</span></th>`).join('')}<th class="l" style="padding-left:14px">How it got a vector</th></tr></thead><tbody>`
+      + S.toks.map(t => { const w = wordVec(t); return `<tr><th>${esc(t.raw)}${t.neg ? ' <span class="muted">(negated)</span>' : ''}</th><td>${DF.get(t.term) || 0}</td><td>${num(idf(t.term))}</td>${[...w.v].map(heat).join('')}<td class="l" style="padding-left:14px">${howText(w)}</td></tr>`; }).join('')
+      + `<tr class="sum"><th>Query vector</th><td></td><td></td>${[...S.qVec].map(heat).join('')}<td class="l" style="padding-left:14px">Sum, scaled to length 1</td></tr></tbody></table></div>`
+      + `<p class="muted" style="margin-top:10px">${dropped.length ? `Dropped as stop words: ${dropped.map(esc).join(', ')}. ` : ''}${S.toks.some(t => t.neg) ? 'Negation is recorded for the reranker. Neither retriever here can use it.' : ''}</p>`;
+  },
+
+  bm25() {
+    if (!S.toks.length) return nothing;
+    const F = st.doc, parts = bm25Parts(S.toks, F, st.k1, st.b), best = parts.filter(p => p.tf).sort((a, b) => b.s - a.s)[0], total = parts.reduce((s, p) => s + p.s, 0);
+    const flat = !st.b || !st.k1;
+    return `<p>Scoring ${fname(F)}, ${F.dl} terms long. The corpus average is ${num(AVGDL, 1)}.${st.bm25 ? '' : ' BM25 is off, so this is what it would have scored.'}</p>
+      <div class="scroll"><table><thead><tr><th>Query term</th><th>Docs with it</th><th>idf</th><th>Times here</th><th>Saturation</th><th>Adds</th></tr></thead><tbody>`
+      + parts.map(p => `<tr><th>${esc(p.t.raw)}</th><td>${DF.get(p.t.term) || 0}</td><td>${num(p.idf)}</td><td>${p.tf}</td><td>${num(p.sat)}</td><td>${num(p.s)}</td></tr>`).join('')
+      + `<tr class="sum"><th>BM25 score</th><td></td><td></td><td></td><td></td><td>${num(total)}</td></tr></tbody></table></div>
+      <div class="formula"><div>idf = ln ${frac('N − n + 0.5', 'n + 0.5')} &nbsp; saturation = ${frac('tf × (k₁ + 1)', 'tf + k₁ × (1 − b + b × length / average)')}</div>`
+      + (best ? `<div><b>${esc(best.t.raw)}</b></div><div>idf = ln ${frac(`${N_DOCS} − ${DF.get(best.t.term)} + 0.5`, `${DF.get(best.t.term)} + 0.5`)} = ${num(best.idf, 3)}</div>
+        <div>saturation = ${frac(`${best.tf} × (${num(st.k1)} + 1)`, `${best.tf} + ${num(st.k1)} × (1 − ${num(st.b)} + ${num(st.b)} × ${F.dl} / ${num(AVGDL, 1)})`)} = ${num(best.sat, 3)}</div>
+        <div>adds ${num(best.idf, 3)} × ${num(best.sat, 3)} = <b class="ub">${num(best.s)}</b></div>` : `<div>No query term appears in this document, so every row adds 0.</div>`)
+      + `</div><div class="figtitle">Saturation factor as a term repeats</div>`
+      + chart({ label: 'BM25 term-frequency saturation curve', x: [0, 8], y: [0, 4], xt: [0, 1, 2, 4, 6, 8], yt: [0, 1, 2, 3, 4], xl: 'times the term appears', body: (sx, sy) => {
+        const lines = flat ? [[F.dl, 'any length', 1]] : [[F.dl, 'this length', 1], [F.dl / 2, 'half as long'], [F.dl * 2, 'twice as long']];
+        return lines.map(([dl, , on]) => `<path d="${curve(tf => tfSat(tf || 1e-9, dl, st.k1, st.b), 0, 8, sx, sy)}" style="stroke:${on ? 'var(--bm25)' : 'var(--axis)'};stroke-width:${on ? 2.5 : 1.5}"/>`).reverse().join('')
+          + endLabels(lines.map(([dl, text, on]) => ({ y: sy(tfSat(8, dl, st.k1, st.b)), text, on })), sx(8) + 8)
+          + parts.filter(p => p.tf).map(p => `<circle class="ring" cx="${sx(p.tf)}" cy="${sy(p.sat)}" r="5.5" fill="var(--bm25)" data-tip="<b>${esc(esc(p.t.raw))}</b><br>${p.tf === 1 ? 'Once' : p.tf + ' times'} in this document, worth ${num(p.sat)} × idf."/>`).join('');
+      } });
+  },
+
+  dense() {
+    if (!S.toks.length) return nothing;
+    const F = st.doc, q = S.qVec, max = Math.max(...q, ...F.vec), w = v => Math.max(0, v) / max * 100;
+    return `<p>Comparing the query with ${fname(F)}.${st.dense ? '' : ' Dense search is off, so this is what it would have scored.'}</p>
+      <div class="axrow headrow"><span>Axis</span><span>Query (solid)</span><span>Document (outline)</span><span>Product</span></div>`
+      + AXIS_NAMES.map((n, i) => { const p = q[i] * F.vec[i]; return `<div class="axrow${Math.abs(p) < 0.005 ? ' zero' : ''}" data-tip="<b>${n}</b><br>Query ${num(q[i])} × document ${num(F.vec[i])} = ${num(p)}"><span>${n}</span><span><i style="width:${w(q[i])}%"></i></span><span><i class="doc" style="width:${w(F.vec[i])}%"></i></span><span><span class="long">${short(q[i])} × ${short(F.vec[i])} = </span>${num(p)}</span></div>`; }).join('')
+      + `<div class="axrow total"><span>Cosine</span><span></span><span></span><span class="ud">${num(dot(q, F.vec))}</span></div>`;
+  },
+
+  rrf() {
+    if (!S.toks.length) return nothing;
+    const F = st.doc, rb = S.rb.get(F), rd = S.rd.get(F), f = S.fusedOf.get(F), w = r => (st.k + 1) / (st.k + r);
+    const part = (wt, r, name, c) => r ? frac(num(wt), `${st.k} + ${r}`, c) : `<span class="muted">0 (${name})</span>`;
+    const why = (on, name) => on ? `not in ${name}'s list` : `${name} is off`;
+    const ks = [...new Set([1, 60, st.k])];
+    return `<p>Fusing the two ranks of ${fname(F)}.</p>
+      <div class="formula"><div>RRF = ${frac('1 − α', 'k + BM25 rank', 'fb')} + ${frac('α', 'k + dense rank', 'fd')}</div>
+      <div>= ${part(S.wb, rb, why(st.bm25, 'BM25'), 'fb')} + ${part(S.wd, rd, why(st.dense, 'dense'), 'fd')}${f ? ` = ${num(f.cb, 4)} + ${num(f.cd, 4)} = <b>${num(f.s, 4)}</b>, ${ord(f.rank)} place` : ' = <b>0</b>, so it never reaches fusion'}</div></div>
+      <p class="muted">${st.bm25 && st.dense ? 'The original RRF has no weights. At α = 0.50 the order is the same as the original\'s.' : 'With one retriever off, the other gets the full weight of 1 and fusion just passes its order along.'}</p>
+      <div class="figtitle">What a rank is worth, relative to 1st place</div>`
+      + chart({ label: 'RRF weight by rank', h: 236, T: 30, x: [1, 10], y: [0, 1], xt: [1, 2, 4, 6, 8, 10], yt: [0, 0.5, 1], xl: 'rank in a retriever\'s list', body: (sx, sy) => {
+        const g = k => r => (k + 1) / (k + r);
+        return ks.map(k => `<path d="${curve(g(k), 1, 10, sx, sy)}" style="stroke:${k === st.k ? 'var(--ink)' : 'var(--axis)'};stroke-width:${k === st.k ? 2.5 : 1.5}"/>`).join('')
+          + endLabels(ks.map(k => ({ y: sy(g(k)(10)), text: `k = ${k}`, on: k === st.k })), sx(10) + 10)
+          + [[rd, 'dense', 'Dense'], [rb, 'bm25', 'BM25']].filter(x => x[0]).map(([r, c, name]) => {  // a tie draws one dot inside the other
+            const tie = rb === rd, x = sx(r), y = sy(w(r)), inner = c === 'bm25';
+            return `<circle class="ring" cx="${x}" cy="${y}" r="${tie && !inner ? 11 : 6}" fill="var(--${c})" data-tip="<b>${name} ${ord(r)}</b><br>Worth ${num(w(r) * 100, 0)}% of a 1st place at k = ${st.k}."/>`
+              + (tie && !inner ? '' : `<text class="on" x="${tie ? Math.max(x, 42) : x}" y="${y - (tie ? 16 : 12)}" text-anchor="middle">${tie ? 'BM25, Dense' : name}</text>`);
+          }).join('');
+      } });
+  },
+
+  rerank() {
+    if (!S.toks.length) return nothing;
+    const F = st.doc, c = cross(S.toks, S.qVec, F), f = S.fusedOf.get(F), n = F.toks.length;
+    const cut = (s, k) => s.length > k ? s.slice(0, k - 1) + '…' : s, left = 118, top = 112;
+    const width = Math.max(left + n * 14, X.panel), pitch = Math.min(26, (width - left - 4) / n), rh = 24, h = top + S.toks.length * rh + 4;
+    heat = { c, F, toks: S.toks };
+    const note = !st.rerank ? 'The reranker is off, so this is what it would have said.' : S.ceOf.has(F) ? '' : f ? `Fusion ranked it ${ord(f.rank)}, below the cut at M = ${st.M}, so the pipeline never asked. This is what the reranker would have said.` : 'It never reached fusion, so the pipeline never asked. This is what the reranker would have said.';
+    return `<p>Every query word against every word of ${fname(F)}. ${note}</p>
+      <div class="scroll"><svg class="hm" width="${left + n * pitch + 4}" height="${h}" role="img" aria-label="Word-pair interaction matrix">`
+      + F.toks.map((t, j) => `<text transform="translate(${left + (j + 0.5) * pitch + 4} ${top - (t.neg ? 18 : 6)}) rotate(-90)">${esc(cut(t.raw, 15))}</text>${t.neg ? `<text x="${left + (j + 0.5) * pitch}" y="${top - 5}" text-anchor="middle" style="font-weight:700;fill:var(--bad)">−</text>` : ''}`).join('')
+      + S.toks.map((t, i) => { const y = top + i * rh; return `<text x="${left - (t.neg ? 18 : 6)}" y="${y + 16}" text-anchor="end" style="fill:var(--ink)">${esc(cut(t.raw, 15))}</text>${t.neg ? `<text x="${left - 5}" y="${y + 16}" text-anchor="end" style="font-weight:700;fill:var(--bad)">−</text>` : ''}`
+        + F.toks.map((_, j) => { const s = c.S[i][j], best = s && c.rows[i].j === j; return `<rect x="${left + j * pitch}" y="${y}" width="${pitch - 1.5}" height="${rh - 2}" rx="2" style="fill:${s > 0.02 ? 'var(--rerank)' : s < 0 ? 'var(--bad)' : 'var(--tint)'};fill-opacity:${Math.abs(s) > 0.02 ? 0.2 + 0.8 * Math.abs(s) : 1};${best ? 'stroke:var(--ink);stroke-width:1.8' : ''}" data-pair="${i},${j}"/>${s < -0.02 ? `<text x="${left + (j + 0.5) * pitch - 0.7}" y="${y + 15.5}" text-anchor="middle" style="fill:#fff;font-weight:700;pointer-events:none">−</text>` : ''}`; }).join(''); }).join('')
+      + `</svg></div>
+      <p class="muted" style="margin:6px 0 0">Stronger color means a stronger match. Outlined cells are each query word's strongest match. Red cells with a minus sign are the same word with opposite polarity, and − beside a word means it reads as negated.</p>
+      <div class="formula"><div>logit = ${CE.align} × alignment + ${CE.prox} × proximity − ${CE.contra} × contradiction − ${num(-CE.bias, 1)}</div>
+      <div>= ${CE.align} × ${num(c.align, 3)} + ${CE.prox} × ${num(c.prox, 3)} − ${CE.contra} × ${num(c.contra, 3)} − ${num(-CE.bias, 1)} = ${num(c.logit)}, and score = ${frac('1', `1 + e<sup>${num(-c.logit)}</sup>`)} = <b class="ur">${num(c.s)}</b></div></div>
+      <p><b>Alignment</b> is the idf-weighted mean of each query word's strongest match. <b>Proximity</b> is high when neighbouring query words match neighbouring passage words. <b>Contradiction</b> is the same mean as alignment, over words whose strongest match has the opposite polarity.</p>`;
+  },
+
+  acl() {
+    if (!S.toks.length) return nothing;
+    const modes = { none: 'No filter', post: 'Post-filter', pre: 'Pre-filter' }, read = DOCS.filter(S.allowed).length;
+    const res = Object.fromEntries(Object.keys(modes).map(m => [m, pipeline(st.q, { ...st, acl: m }, S.grades)]));
+    const lock = '<svg class="ico bad"><use href="#i-lock"/></svg>', hidden = s => s.fused.slice(0, st.M).filter(r => !S.allowed(r.d)).length;
+    const K = res.post.slots.length, kept = res.post.page.length;
+    let empty = 1;  // chance that K draws without replacement are all restricted
+    for (let i = 0; i < K; i++) empty *= Math.max(0, N_DOCS - read - i) / (N_DOCS - i);
+    const okAt = res.post.order.flatMap((d, i) => S.allowed(d) ? [i + 1] : []), deep = okAt[K - 1];
+    return `<div class="modes">` + Object.entries(modes).map(([m, name]) => {
+      const s = res[m], leaks = s.page.filter(d => !S.allowed(d)).length;
+      return `<button type="button" class="mode" data-mode="${m}" aria-pressed="${st.acl === m}"><b>${name}</b><ol>`
+        + s.slots.map(({ d, ok }) => `<li data-doc="${d.i}">${ok ? `<svg class="ico">${S.grades?.[d.id] ? `<use href="#i-d${S.grades[d.id]}"/>` : ''}</svg>` : lock} ${m === 'post' && !ok ? `<s>${d.tag}</s>` : d.tag}</li>`).join('')
+        + `${s.slots.length ? '' : '<li>No results</li>'}</ol><dl><dt>Results</dt><dd>${s.page.length} of ${st.K}</dd><dt>Leaked</dt><dd>${leaks}</dd><dt>NDCG@${st.K}</dt><dd>${s.m ? num(s.m.ndcg) : '–'}</dd>${st.rerank ? `<dt>Reranker calls on restricted text</dt><dd>${hidden(s)} of ${s.ce.length}</dd>` : ''}</dl></button>`;
+    }).join('') + `</div>
+      <p style="margin-top:14px">${read === N_DOCS ? '' : `${WHO[st.role][0].toUpperCase() + WHO[st.role].slice(1)} can read ${read} of ${N_DOCS} documents, or ${num(read / N_DOCS * 100, 0)}%. If permissions had nothing to do with relevance, post-filtering ${many(K, 'result')} would leave ${num(K * read / N_DOCS, 1)} on average and nothing at all ${num(empty * 100, 0)}% of the time. This query leaves ${kept}${kept < K * read / N_DOCS ? ', because the best matches are the restricted ones' : ''}. ${kept === K ? '' : deep ? `You would have to over-fetch ${deep} deep to fill the ${many(K, 'slot')}.` : `Over-fetching can't fill the ${many(K, 'slot')} either: the ${res.post.order.length} fused candidates hold only ${many(okAt.length, 'readable document')}.`}`}</p>`;
+  },
+
+  metrics() {
+    if (!S.grades) return '<p class="muted">Nobody has judged the documents against this query. Load one of the five queries above to see the metrics.</p>';
+    if (!S.m) return `<p class="muted">None of the relevant documents is readable by ${WHO[st.role]}, so every metric is undefined. The right response here is to say so.</p>`;
+    const m = S.m;
+    return `<p>The results as ${WHO[st.role]} sees them.</p><div class="scroll"><table><thead><tr><th>Position</th><th class="l">Document</th><th>Grade</th><th>Gain 2<sup>g</sup> − 1</th><th>Discount</th><th>Adds</th></tr></thead><tbody>`
+      + m.got.map((g, i) => `<tr data-doc="${S.page[i].i}"><th>${i + 1}</th><td class="l">${S.page[i].tag}${S.allowed(S.page[i]) ? '' : ' <svg class="ico bad"><use href="#i-lock"/></svg> leaked'}</td><td>${g}</td><td>${gain(g)}</td><td>${num(disc(i + 1))}</td><td>${num(gain(g) * disc(i + 1))}</td></tr>`).join('')
+      + `<tr class="sum"><th>DCG</th><td></td><td></td><td></td><td></td><td>${num(m.dcg)}</td></tr></tbody></table></div>
+      <div class="formula"><div>best possible order: grades ${m.ideal.join(', ')} → ideal DCG ${num(m.idcg)}</div>
+      <div>NDCG@${st.K} = ${frac(num(m.dcg), num(m.idcg))} = <b>${num(m.ndcg)}</b></div>
+      <div>recall = ${frac(m.hits, m.total)} = <b>${num(m.recall)}</b> &nbsp; precision = ${frac(m.hits, st.K)} = <b>${num(m.precision)}</b> &nbsp; MRR term = ${m.rr ? frac(1, Math.round(1 / m.rr)) : 0} = <b>${num(m.rr)}</b></div></div>
+      <p class="muted">Discount at position i is 1 / log₂(i + 1).</p>`;
+  },
+};
+
+function drawPanel() {
+  const box = $('#live-' + st.tab), mode = document.activeElement?.dataset?.mode;
+  for (const b of $$('#tabs button')) { const on = b.dataset.tab === st.tab; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; $('#p-' + b.dataset.tab).hidden = !on; }
+  box.innerHTML = PANELS[st.tab]();
+  if (mode) $(`[data-mode="${mode}"]`)?.focus();
+
+  // the live sentences inside the static prose
+  const top = S.lex[0], near = S.den[0];
+  $('#scales').innerHTML = top && near ? `BM25's best score for this query is ${num(top.s)} and the best cosine is ${num(near.s)}. The scales have nothing in common, so reciprocal rank fusion throws both scores away and keeps the positions.` : 'BM25 scores and cosines live on unrelated scales, so reciprocal rank fusion throws both away and keeps the positions.';
+  const m = Math.max(st.alpha, 1 - st.alpha), need = m < 1 ? (m * DEPTH - 1) / (1 - m) : Infinity;
+  $('#agree').innerHTML = m === 1 ? `At α = ${num(st.alpha)} only one list counts, so there is no agreement to reward.`
+    : `At α = ${num(st.alpha)} and ${DEPTH} results per list, any k above ${num(need, 0)} makes agreement decisive: ranked ${ord(DEPTH)} in both lists beats ranked 1st in only one. You are at k = ${st.k}, ${st.k > need + 1e-9 ? 'so fusion is a vote.' : 'so a 1st place can still win alone.'}`;
+  const blind = S.grades && metrics(S.page, S.grades, () => true, st.K);
+  $('#blind').innerHTML = !S.m ? '' : `These results score ${num(S.m.ndcg)} for ${WHO[st.role]}. Judged without permissions they would score ${num(blind.ndcg)}.`;
+}
+
+/* ============================ the followed document ============================ */
+function trail(d) {
+  const rb = S.rb.get(d), rd = S.rd.get(d), f = S.fusedOf.get(d), c = S.ceOf.get(d), free = S.allowed(d), p = S.page.indexOf(d);
+  const masked = st.acl === 'pre' && !free, out = (on, why) => masked ? 'masked' : on ? why : 'off';
+  return [
+    ['BM25', rb && ord(rb), rb ? num(S.lex[rb - 1].s) : out(st.bm25, bm25(S.toks, d, st.k1, st.b) > 0 ? `below ${DEPTH}th` : 'no shared term')],
+    ['Dense', rd && ord(rd), rd ? num(S.den[rd - 1].s) : out(st.dense, S.toks.length ? `below ${DEPTH}th` : 'no query')],
+    ['Fusion', f && ord(f.rank), f ? num(f.s, 4) : out(1, 'not a candidate')],
+    ['Reranker', c && ord(S.order.indexOf(d) + 1), c ? num(c.s) : f ? (st.rerank ? 'below the cut' : 'off') : '–'],
+    ['Access', free ? 'allowed' : 'restricted', free ? '' : masked ? 'masked before search' : S.blocked.has(d.i) ? 'deleted after ranking' : p >= 0 ? 'leaked' : 'not checked'],
+    ['Result', p >= 0 ? ord(p + 1) : '', p >= 0 ? '' : 'not returned'],
+  ];
+}
+function drawCard() {
+  const d = st.doc, full = d.title + '. ' + d.text, c = S.toks.length ? cross(S.toks, S.qVec, d) : null;
+  $('#doc').value = d.i;
+  const paint = (from, to) => {
+    let html = '', at = from;
+    d.toks.forEach((t, j) => {
+      if (!c || t.at < from || t.at >= to) return;
+      const col = c.S.map(r => r[j]), kind = Math.min(...col) < -0.02 ? 'con' : S.toks.some(q => q.term === t.term) ? 'lex' : Math.max(...col) >= 0.3 ? 'sem' : '';
+      if (!kind) return;
+      html += esc(full.slice(at, t.at)) + `<mark class="${kind}">${esc(t.raw)}</mark>`;
+      at = t.at + t.raw.length;
+    });
+    return html + esc(full.slice(at, to));
+  };
+  $('#doccard').innerHTML = `<h4>${paint(0, d.title.length)}</h4><p class="meta">${d.kind} · ACL ${d.role_acl}${S.grades ? ` · grade ${S.grades[d.id] || 0} for this query` : ''}</p>
+    <p class="body">${paint(d.title.length + 2, full.length)}</p>
+    <p class="muted" style="font-size:12.5px"><mark>same word</mark> &nbsp; <mark class="sem">similar meaning</mark> &nbsp; <mark class="con">opposite polarity</mark></p>
+    <table class="trail"><tbody>${trail(d).map(([a, b, v]) => `<tr><th>${a}</th><td class="v">${b || ''}</td><td>${v}</td></tr>`).join('')}</tbody></table>`;
+}
+
+/* ============================ five queries × four pipelines ============================ */
+const CONFIGS = [['BM25 only', BM25_ONLY], ['Dense only', DENSE_ONLY], ['Fused', FUSED_ONLY], ['Fused + reranked', {}]].map(([name, o]) => [name, { bm25: true, dense: true, rerank: true, ...o }]);
+const benchRole = i => i === 3 ? 'security' : QUERIES[i].role;
+$('#bench').innerHTML = `<thead><tr><th class="l">Query</th>${CONFIGS.map(([n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>`
+  + QUERIES.map((x, i) => `<tr><th class="l"><b>${i + 1}</b> <span class="q">${esc(x.q)}</span></th>${CONFIGS.map(([n], c) => `<td><button type="button" data-i="${i}" data-c="${c}"></button></td>`).join('')}</tr>`).join('')
+  + ['Mean NDCG', 'MRR'].map(n => `<tr class="sum"><th class="l">${n}</th>${CONFIGS.map(() => '<td></td>').join('')}</tr>`).join('') + '</tbody>';
+const benchCells = $$('#bench button'), benchSums = $$('#bench tr.sum td');
+function drawBench() {
+  const sum = CONFIGS.map(() => [0, 0]);
+  for (const b of benchCells) {
+    const i = +b.dataset.i, c = +b.dataset.c, o = { ...st, ...CONFIGS[c][1], role: benchRole(i), acl: 'pre' }, { ndcg, rr } = pipeline(QUERIES[i].q, o, QUERIES[i].grades).m;
+    sum[c][0] += ndcg / QUERIES.length; sum[c][1] += rr / QUERIES.length;
+    b.textContent = num(ndcg);
+    b.style.setProperty('--v', 15 * ndcg + '%');
+    b.setAttribute('aria-label', `${CONFIGS[c][0]} on query ${i + 1}: NDCG ${num(ndcg)}. Load it.`);
+    b.setAttribute('aria-current', st.q === QUERIES[i].q && st.role === o.role && st.acl === 'pre' && ['bm25', 'dense', 'rerank'].every(k => st[k] === o[k]));
+  }
+  benchSums.forEach((td, j) => { td.textContent = num(sum[j % CONFIGS.length][j < CONFIGS.length ? 0 : 1]); });
+}
+
+/* ============================ controls ============================ */
+const inputs = $$('[data-k]');
+function sync() {
+  for (const e of inputs) {
+    const v = st[e.dataset.k];
+    if (e.type === 'range') { e.value = v; $(`output[for="${e.id}"]`).textContent = +e.step < 1 ? num(v) : v; } else e.checked = e.type === 'radio' ? e.value === v : v;
+  }
+  if ($('#q').value !== st.q) $('#q').value = st.q;
+  $('#reads').textContent = `reads ${ROLES[st.role].join(', ')}: ${DOCS.filter(S.allowed).length} of ${N_DOCS} docs`;
+}
+
+let sayT;
+function update(instant, dragging) {
+  inspect(null);  // whatever the tooltip says is about to be stale
+  rescene(dragging);
+  compute();
+  if (!S.fusedOf.has(st.doc) && st.step < 0 && S.order.length) st.doc = S.order[0];
+  drawSpine(instant); sync(); drawNote(); drawPanel(); drawCard(); drawBench();
+  clearTimeout(sayT);
+  sayT = setTimeout(() => { $('#say').textContent = `Top ${st.K} for ${st.role}: ${S.page.map((d, i) => `${i + 1} ${d.tag}${S.allowed(d) ? '' : ', leaked'}`).join('; ') || 'no results'}.${S.m ? ` NDCG ${num(S.m.ndcg)}.` : ''}`; }, 700);
+}
+function follow(d) { st.doc = d; drawPanel(); drawCard(); light(); drawFlow(); }
+function openTab(id, jump) {
+  st.tab = id;
+  for (const h in heads) heads[h].g.classList.toggle('open', h === id);
+  drawPanel();
+  const t = $('#tabs');
+  if (jump && t.getBoundingClientRect().top > innerHeight * 0.6) t.scrollIntoView({ block: 'start' });
+}
+
+for (const e of inputs) e.addEventListener('input', () => {
+  st[e.dataset.k] = e.type === 'checkbox' ? e.checked : e.type === 'radio' ? e.value : +e.value;
+  update(false, e.type === 'range');
+});
+$('#reset').addEventListener('click', () => { const { role, acl, ...rest } = DEFAULTS; Object.assign(st, rest); update(); });
+
+let typing;
+$('#q').addEventListener('input', e => {
+  clearTimeout(typing);
+  typing = setTimeout(() => { st.q = e.target.value; st.step = QUERIES.findIndex(x => x.grades === gradesFor(st.q)); st.tried = -1; update(); }, 150);
+});
+
+$('#tour').innerHTML = TOUR.map((t, i) => `<button type="button" data-i="${i}"><b>${i + 1}</b>${t.name}</button>`).join('');
+$('#tour').addEventListener('click', e => { const b = e.target.closest('button'); if (b) load(+b.dataset.i); });
+$('#note').addEventListener('click', e => { const b = e.target.closest('[data-try]'); if (b) load(st.step, +b.dataset.try === st.tried ? -1 : +b.dataset.try); });
+
+const TABS = { query: 'Query', bm25: 'BM25', dense: 'Dense', rrf: 'Rank fusion', rerank: 'Reranker', acl: 'ACL filter', metrics: 'Metrics' };
+$('#tabs').innerHTML = Object.entries(TABS).map(([id, name]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="p-${id}">${name}</button>`).join('');
+for (const id in TABS) set($('#p-' + id), { role: 'tabpanel', 'aria-labelledby': 'tab-' + id });
+$('#tabs').hidden = $('#followcard').hidden = false;
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); });
+$('#tabs').addEventListener('keydown', e => {
+  const ids = Object.keys(TABS), i = ids.indexOf(st.tab), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: ids.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  openTab(ids[(to + ids.length) % ids.length]);
+  $('#tab-' + st.tab).focus();
+});
+svg.addEventListener('keydown', e => { const g = e.target.closest('[data-tab]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openTab(g.dataset.tab, true); } });
+svg.addEventListener('click', e => { const g = e.target.closest('[data-tab]'); if (g) openTab(g.dataset.tab, true); });
+document.addEventListener('click', e => { const g = e.target.closest('[data-doc]'); if (g && !g.closest('.mode')) follow(DOCS[g.dataset.doc]); });
+$('#panels').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) { st.acl = b.dataset.mode; update(); } });
+
+$('#doc').innerHTML = LEVELS.map(l => `<optgroup label="ACL ${l}">${DOCS.filter(d => d.role_acl === l).map(d => `<option value="${d.i}">${esc(d.title)}</option>`).join('')}</optgroup>`).join('');
+$('#doc').addEventListener('change', e => follow(DOCS[e.target.value]));
+
+$('#bench').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const i = +b.dataset.i;
+  Object.assign(st, CONFIGS[b.dataset.c][1], { q: QUERIES[i].q, role: benchRole(i), acl: 'pre', step: i, tried: -1, doc: byId[Object.keys(QUERIES[i].grades)[0]] });
+  update();
+  $('#spine').scrollIntoView({ block: 'nearest' });
+});
+
+const root = document.documentElement, themeBtn = $('#theme');
+const sysDark = matchMedia('(prefers-color-scheme: dark)');
+let dark = sysDark.matches;
+const nameTheme = () => { themeBtn.textContent = dark ? 'Light mode' : 'Dark mode'; };
+themeBtn.addEventListener('click', () => { dark = !dark; root.style.colorScheme = dark ? 'dark' : 'light'; nameTheme(); });
+sysDark.addEventListener('change', () => { if (!root.style.colorScheme) { dark = sysDark.matches; nameTheme(); } });
+nameTheme();
+
+/* ============================ start ============================ */
+const V = { docs: N_DOCS, dim: DIM, lex: LEX.size, maxdf: Math.max(...DF.values()), depth: DEPTH };
+for (const e of $$('[data-v]')) e.textContent = V[e.dataset.v];
+layout();
+update(true);
+let lastW = $('#spine').clientWidth;
+new ResizeObserver(() => { const w = $('#spine').clientWidth; if (w !== lastW) { lastW = w; layout(); drawSpine(true); drawPanel(); } }).observe($('#spine'));
+
+setTimeout(() => {
+  const res = selfTest(), bad = res.filter(r => !r.pass);
+  console[bad.length ? 'error' : 'log'](bad.length ? 'SELFTEST FAIL: ' + bad.map(r => r.name).join('; ') : `SELFTEST PASS (${res.length} invariants)`);
+  $('#testsum').textContent = bad.length ? `Self-test: ${bad.length} of ${res.length} invariants FAIL` : `Self-test: all ${res.length} invariants hold`;
+  $('#tests').innerHTML = res.map(r => `<li>${r.pass ? '' : '<b>FAIL</b> '}${esc(r.name)}</li>`).join('');
+}, 50);
+})();
+</script>
+</body>
+</html>

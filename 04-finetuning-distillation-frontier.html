@@ -1,0 +1,1190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The adaptation ladder</title>
+<meta name="description" content="Interactive LoRA and QLoRA memory math, plus the break-even between prompting a frontier model, caching, RAG and a distilled small model you host.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M4 1v14M12 1v14M4 4h8M4 8h8M4 12h8' stroke='%23f47230' stroke-width='2'/></svg>">
+<style>
+/* One idea: rent or own. Blue marks what you rent by the token, orange marks the weights you train and host. */
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#fff,#191919);
+  --panel:light-dark(#f4f4f1,#242423);
+  --ink:light-dark(#191919,#efefef);
+  --ink2:light-dark(#595959,#adadad);
+  --rule:light-dark(#d9d9d4,#3e3e3c);
+  --grid:light-dark(#ebebe8,#2f2f2e);
+  --axis:light-dark(#8f8f8a,#7c7c78);
+  --frontier:light-dark(#257de0,#338ced);
+  --cached:light-dark(#00b894,#00a888);
+  --rag:light-dark(#6a4ce2,#9887ef);
+  --distilled:light-dark(#f47230,#e76624);
+  --weights:light-dark(#bcbcb6,#6a6a66);
+  --adapters:var(--distilled);
+  --grads:var(--rag);
+  --optim:light-dark(#f2a600,#d28e05);
+  --acts:var(--frontier);
+  --good:light-dark(#0b7a1e,#4fd166);
+  --bad:light-dark(#c22f30,#ff8a8a);
+  --serif:Charter,"Bitstream Charter","Sitka Text",Cambria,Georgia,serif;
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:70px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+h1,h2{font-family:var(--serif);font-weight:600;letter-spacing:-.01em;line-height:1.12;text-wrap:balance}
+h1{font-size:clamp(34px,4.6vw,52px);margin:0 0 12px}
+h2{font-size:clamp(24px,2.6vw,31px);margin:0 0 14px;padding-top:14px;border-top:3px solid var(--ink)}
+h3{font-size:18px;font-weight:650;line-height:1.3;margin:34px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:inherit;text-underline-offset:3px}
+sub,sup{line-height:0}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--frontier);outline-offset:2px;border-radius:4px}
+.wrap{max-width:1340px;margin:0 auto;padding-inline:max(16px,2.6vw)}
+.small{font-size:14px;color:var(--ink2)}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:16px;top:8px;z-index:20;background:var(--bg);padding:8px}
+
+.bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--rule)}
+.bar .wrap{display:flex;align-items:center;gap:12px;min-height:54px}
+#scen{display:flex;gap:2px;margin:0;padding:0;list-style:none;overflow-x:auto;scrollbar-width:none;flex:none;max-width:100%}
+#scen li{flex:none}
+#scen button{border:0;background:none;padding:9px 11px;border-radius:7px;font-size:14.5px;white-space:nowrap;cursor:pointer}
+#scen button:hover{background:var(--panel)}
+#scen button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#now{margin-left:auto;font-size:14.5px;text-decoration:none;text-align:right;line-height:1.3}
+#now:hover{text-decoration:underline}
+#theme{border:1px solid var(--axis);background:none;border-radius:7px;width:40px;height:36px;font-size:17px;cursor:pointer;flex:none}
+
+.top{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px 48px;align-items:end;padding-block:34px 22px}
+.lede{font-size:18px;line-height:1.5;margin:0}
+.top .small{margin:0}
+#spine{margin-bottom:34px}
+.cols{display:grid;grid-template-columns:296px minmax(0,1fr);gap:40px;align-items:start}
+.rail{position:sticky;top:68px;max-height:calc(100vh - 82px);overflow:auto;background:var(--panel);border-radius:10px;padding:2px 16px 14px;scrollbar-width:thin}
+.rail h2{font-size:22px;border:0;margin-bottom:6px;padding-top:10px}
+.rail p{margin:4px 0 8px}
+.stage{margin-bottom:64px}
+.ctl:has(:disabled){opacity:.45}
+[data-ctl=method]{grid-column:1/-1}
+
+.ctl{margin:0 -8px 6px;padding:3px 8px;border:0;border-radius:8px;transition:background .12s}
+.ctl label,.ctl legend{display:flex;justify-content:space-between;gap:10px;font-size:14.5px;line-height:1.35;padding:0;width:100%}
+.ctl output{font-weight:650;white-space:nowrap}
+.ctl small{display:block;font-size:13px;line-height:1.35;color:var(--ink2)}
+.ctl input[type=range]{width:100%;height:20px;margin:0;accent-color:var(--ink);cursor:pointer}
+.ctl[data-ctl=r] input{accent-color:var(--distilled)}
+.ctl.lit{background:color-mix(in srgb,var(--distilled) 22%,transparent);box-shadow:inset 0 0 0 2px var(--distilled)}
+.opts{display:flex;margin-top:5px;border:1px solid var(--axis);border-radius:8px;overflow:hidden;background:var(--bg)}
+.opts label{flex:1;display:block;cursor:pointer;border-left:1px solid var(--rule)}
+.opts label:first-child{border-left:0}
+.opts input{position:absolute;opacity:0;pointer-events:none}
+.opts span{display:block;height:100%;padding:7px 8px;text-align:center;font-size:14.5px;line-height:1.3}
+.opts input:checked+span{background:var(--ink);color:var(--bg)}
+.opts input:checked+span small{color:inherit}
+.opts input:focus-visible+span{outline:2px solid var(--frontier);outline-offset:-3px}
+.sw label{display:grid;grid-template-columns:40px 1fr;align-items:start;cursor:pointer;font-weight:600}
+.sw small{font-weight:400}
+.sw input{appearance:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--axis);position:relative;cursor:pointer}
+.sw input::after{content:"";position:absolute;inset:3px auto auto 3px;width:16px;height:16px;border-radius:50%;background:var(--bg);transition:transform .12s}
+.sw input:checked{background:var(--ink)}
+.sw input:checked::after{transform:translateX(16px)}
+select,input[type=number]{background:var(--bg);border:1px solid var(--axis);border-radius:7px;padding:6px 8px;font-size:15px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:6px 34px}
+.two{display:grid;grid-template-columns:290px minmax(0,1fr);gap:14px 36px;align-items:start}
+.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+
+.fig{position:relative;margin:6px 0 10px}
+svg{display:block;max-width:100%;overflow:visible}
+svg text{font:13px system-ui,"Segoe UI",Roboto,sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+svg .m{fill:var(--ink2)}
+svg .b{font-weight:650}
+svg .xl{font-size:23px;font-weight:650}
+svg .e{text-anchor:end}
+svg .c{text-anchor:middle}
+svg .serif{font-family:var(--serif);font-size:17px;font-style:italic}
+.node text{stroke:var(--panel)}
+.node .box{fill:var(--panel);stroke:var(--rule)}
+.node:hover .box,.node.lit .box{stroke:var(--distilled);stroke-width:2.5}
+.edge path{fill:none;stroke:var(--axis);stroke-width:1.5}
+.edge polygon{fill:var(--axis)}
+.edge.lit path{stroke:var(--distilled);stroke-width:2.5}
+.edge.lit polygon{fill:var(--distilled)}
+.inline{display:inline-block;vertical-align:-2px}
+#tco{touch-action:pan-y;cursor:ew-resize;user-select:none}
+[data-tip]{cursor:help}
+#spine [data-tip]{cursor:pointer}
+
+.coach{background:var(--panel);border-radius:10px;padding:14px 18px;margin-bottom:8px}
+.coach p{margin-bottom:10px;max-width:80ch}
+.coach.stale p{color:var(--ink2)}
+.steps{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{border:1px solid var(--axis);border-radius:7px;background:var(--bg);padding:7px 12px;font-size:14.5px;cursor:pointer}
+.btn:hover{border-color:var(--ink)}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:default}
+.mods{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 12px}
+.mods .btn{padding:5px 9px;font-size:14px}
+.mods .off{border-style:dashed;color:var(--ink2)}
+.finding{font-size:17px;font-weight:600;line-height:1.4;margin:10px 0 8px;max-width:80ch}
+.ok{color:var(--good)}
+.no{color:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 16px}
+.cards div{border:1px solid var(--rule);border-radius:8px;padding:8px 12px;font-size:14px;line-height:1.4}
+.cards div>b:first-child{display:block;font-size:15px}
+
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px;line-height:1.4}
+th,td{text-align:left;padding:7px 14px 7px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--ink2);font-size:14px}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.dim td{color:var(--ink2)}
+tr.sum td{font-weight:650;border-bottom:0}
+td:last-child,th:last-child{padding-right:0}
+tbody tr[data-tip]:hover{background:var(--panel)}
+details{border-bottom:1px solid var(--rule);margin:0}
+details+details{border-top:0}
+summary{cursor:pointer;padding:11px 0;font-weight:600;font-size:15px}
+details[open]{padding-bottom:16px}
+.f{font-family:var(--serif);font-size:17px;line-height:1.75;overflow-wrap:anywhere;max-width:none}
+.f i,p i{font-family:var(--serif)}
+.sym{border-bottom:3px solid var(--c,var(--axis));font-style:italic;padding-bottom:1px}
+.legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px 22px;margin:4px 0 14px;font-size:14px;line-height:1.35}
+.legend b{font-size:15px}
+.legend>div{display:grid;grid-template-columns:34px 1fr;gap:8px;border-radius:6px}
+.legend svg{margin-top:5px}
+
+#wheel{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:26px}
+#wheel li{position:relative;border:1px solid var(--rule);border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.4}
+#wheel li b{display:block;font-size:15px}
+#wheel li:not(:last-child)::after{content:"→";position:absolute;right:-21px;top:calc(50% - 12px);font-size:17px;color:var(--ink2)}
+#wheel .gone{border-style:dashed;color:var(--ink2)}
+.loop{border:1.5px solid var(--axis);border-top:0;height:16px;margin:0 9% 2px;border-radius:0 0 8px 8px}
+.loopt{text-align:center;max-width:none;font-size:14px;margin-bottom:18px}
+
+#verdict h3{font-family:var(--serif);font-size:clamp(25px,3vw,35px);line-height:1.15;margin:4px 0 8px;font-weight:600;text-wrap:balance}
+#verdict ul{margin:0 0 20px;padding-left:20px;max-width:78ch}
+#verdict li{margin-bottom:6px}
+#ladder{list-style:none;margin:0 0 10px;padding:8px 0;display:flex;flex-direction:column-reverse;border-inline:7px solid var(--axis);border-radius:4px}
+#ladder li{display:grid;grid-template-columns:minmax(0,2.3fr) 1fr 1fr minmax(0,1.7fr);gap:4px 18px;align-items:center;padding:11px 18px;border-bottom:5px solid var(--axis);font-size:14.5px;line-height:1.4}
+#ladder li:first-child{border-bottom:5px solid var(--axis)}
+#ladder li.pick{background:color-mix(in srgb,var(--c) 16%,transparent);border-bottom-color:var(--c)}
+#ladder b{font-size:16px}
+#ladder small{display:block;font-size:13.5px;color:var(--ink2)}
+.assume{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px 34px;margin:6px 0 14px}
+.assume label{display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:2px 12px;font-size:14.5px;line-height:1.35;align-items:start}
+.assume input,#book input{width:100%;text-align:right}
+.assume small{display:block;font-size:13px;color:var(--ink2)}
+#book{max-width:640px;margin-bottom:18px}
+#book input{min-width:70px}
+.lists{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 56px}
+.lists>:last-child{grid-column:1/-1}
+.lists>:last-child ol{columns:2;column-gap:56px}
+.lists li{margin-bottom:7px;max-width:80ch;break-inside:avoid}
+.lists ul,.lists ol{padding-left:20px;margin:0 0 18px}
+#tip{position:fixed;z-index:9;max-width:min(390px,92vw);background:var(--bg);border:1px solid var(--axis);border-radius:9px;padding:10px 13px;font-size:14px;line-height:1.45;box-shadow:0 5px 20px rgb(0 0 0/.18);pointer-events:none}
+#tip b{font-size:15px}
+#tip .val{font-size:20px;font-weight:650;line-height:1.3}
+#tip .f{font-size:15.5px;line-height:1.5;margin:3px 0}
+#tip p{margin:5px 0 0;color:var(--ink2)}
+#tip table{font-size:14px}
+#tip td{padding:2px 10px 2px 0;border:0}
+#tip td:nth-child(2){width:100%}
+#tip td svg{min-width:34px}
+footer{border-top:1px solid var(--rule);padding-block:18px 40px}
+
+@media(max-width:1240px){#now span{display:none}}
+@media(max-width:1000px){
+  .bar .wrap{flex-wrap:wrap;gap:0 10px;padding-block:5px}
+  #scen{order:2;width:100%}
+  #now{margin:0;flex:1;text-align:left}
+  html{scroll-padding-top:100px}
+  .top,.cols,.lists{grid-template-columns:minmax(0,1fr)}
+  .lists>:last-child ol{columns:1}
+  .rail{position:static;max-height:none}
+  #s1 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0 34px}
+}
+@media(max-width:760px){
+  .two,.eq{grid-template-columns:minmax(0,1fr)}
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #wheel{grid-template-columns:minmax(0,1fr);gap:22px}
+  #wheel li:not(:last-child)::after{content:"↓";right:auto;left:50%;top:auto;bottom:-25px}
+  .loop{display:none}
+  .loopt{margin-top:12px}
+  #ladder li{grid-template-columns:1fr 1fr}
+  #ladder li>div:first-child,#ladder li>div:last-child{grid-column:1/-1}
+  th,td{padding-right:9px}
+}
+@media(pointer:coarse){.ctl input[type=range]{height:30px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#s1">Skip to the controls</a>
+<header class="bar"><div class="wrap">
+  <ol id="scen" aria-label="Guided scenarios"></ol>
+  <a id="now" href="#s4" aria-live="polite"></a>
+  <button id="theme" type="button" aria-label="Switch between light and dark">◐</button>
+</div></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="var(--weights)"/><rect width="2" height="7" fill="var(--bg)" opacity=".5"/></pattern>
+</defs></svg>
+
+<main>
+<div class="wrap top">
+  <div>
+    <h1>The adaptation ladder</h1>
+    <p class="lede">Prompt a frontier model, cache the prompt, retrieve the facts, or distill a small model you host yourself? Set your traffic and your GPU. This page works out the memory, the monthly bill, and the volume at which owning beats renting.</p>
+  </div>
+  <p class="small"><b>Real scale, not toy scale.</b> Layer shapes, byte counts and API prices are the real ones, read on 10 December 2026. Two things are modeled: how fast your own GPUs serve, and how your traffic arrives. <a href="#trust">Compare the model with published benchmarks</a>.</p>
+</div>
+<noscript><p class="wrap">The controls and charts need JavaScript. The explanations below read without it.</p></noscript>
+
+<div class="wrap"><div id="spine"></div></div>
+
+<div class="wrap cols">
+<aside id="s1" class="rail" aria-label="Workload and constraints">
+  <h2>1. Workload</h2>
+  <div class="grid" id="ctl-load"></div>
+  <p id="derived" class="small"></p>
+  <div class="grid" id="ctl-limits"></div>
+</aside>
+
+<div>
+<section id="s2" class="stage">
+  <h2>2. Engine A: the adapter and its memory</h2>
+  <div class="coach" id="coach-s2" hidden></div>
+
+  <h3>What you train</h3>
+  <p>LoRA freezes each weight matrix <i>W</i> and learns a correction made of two thin matrices, <i>B</i> and <i>A</i>. An adapted layer adds <i>r</i> × (<i>d</i><sub>in</sub> + <i>d</i><sub>out</sub>) trainable parameters; full fine-tuning trains all <i>d</i><sub>in</sub> × <i>d</i><sub>out</sub>. Drag the rank and watch <i>B</i> and <i>A</i> thicken.</p>
+  <div class="two">
+    <div id="ctl-adapter"></div>
+    <div>
+      <div class="mods" id="mods" role="group" aria-label="Module shown in the diagram"></div>
+      <div class="fig" id="lora"></div>
+      <div id="trainable"></div>
+    </div>
+  </div>
+  <p>Spend parameters on coverage before rank. QLoRA’s authors needed adapters on every linear layer to match full fine-tuning, and found that rank made no difference <a href="#src-qlora">[2]</a>. In the LoRA paper, WikiSQL accuracy stayed between 73.3% and 73.8% from <i>r</i> = 1 to <i>r</i> = 64 <a href="#src-lora">[1]</a>. Rank buys capacity, and you need it once the dataset outgrows the adapter <a href="#src-regret">[8]</a>.</p>
+  <details><summary>Every module, with its parameter count</summary><div class="scroll"><table id="modtable"></table></div></details>
+
+  <h3 id="mem">What it costs in VRAM</h3>
+  <p>Five things share the card at the peak of a training step. Each button shows the total you would get by pressing it.</p>
+  <div class="coach" id="coach-mem" hidden></div>
+  <div id="ctl-memory" class="row"></div>
+  <p class="finding" id="vramhead"></p>
+  <div class="fig" id="vram"></div>
+  <div class="cards" id="cards"></div>
+  <div class="scroll"><table id="ledger"></table></div>
+  <details><summary>What autograd keeps for every token</summary>
+    <p>Freezing the weights doesn’t free the activations. Gradients still flow through every layer to reach the adapters below, so each nonlinearity keeps what it needs for the backward pass. Checkpointing keeps one tensor per layer and recomputes the rest, which costs one more forward pass. That leaves the loss. It holds a number for every vocabulary entry at every token, and two gradients the same size while it runs backward.</p>
+    <div class="scroll"><table id="autograd"></table></div>
+  </details>
+  <details><summary>What this total leaves out</summary><div id="leftout"></div></details>
+</section>
+
+<section id="s3" class="stage">
+  <h2>3. Engine B: cost, speed and freshness</h2>
+  <div class="coach" id="coach-s3" hidden></div>
+
+  <h3>Monthly cost against volume</h3>
+  <p>API lines climb with every request. Your own model is a staircase: flat until its GPUs fill up, then one replica higher. Click or drag on the chart to set your volume. Hover over a curve for its formula.</p>
+  <div class="row" id="ctl-api"></div>
+  <p class="finding" id="tcohead"></p>
+  <div class="fig" id="tco"></div>
+  <div class="legend" id="legend"></div>
+  <details><summary>The four formulas with your numbers</summary><div id="formulas"></div></details>
+  <details id="assume"><summary>Change the prices and assumptions</summary><div id="assumebox"></div></details>
+
+  <div class="two eq">
+    <div>
+      <h3>Time to the first token, and to the last</h3>
+      <p class="finding" id="lathead"></p>
+      <div class="fig" id="lat"></div>
+      <p>Filled dot: first token. Open dot: whole answer. An API’s first token waits for a large model to read the prompt and think; your small model’s waits for one prefill on your own GPU. All four can be held to a JSON schema by constrained decoding, so the format doesn’t settle this. The 350 ms does.</p>
+    </div>
+    <div>
+      <h3>What the model knows, day by day</h3>
+      <p class="finding" id="freshhead"></p>
+      <div class="fig" id="fresh"></div>
+      <div id="ctl-fresh"></div>
+      <p>Ovadia et al. asked Mistral 7B multiple-choice questions about events after its training cutoff <a href="#src-ovadia">[4]</a>. Retrieval answered 87.5%. Fine-tuning on the same articles answered 58.8%, and that is its best day: a fact that changes is wrong until the next retrain.</p>
+    </div>
+  </div>
+
+  <h3>One turn of the distillation flywheel</h3>
+  <p>The frontier model labels your real prompts, the small model learns from the labels, and an eval decides whether it ships. You train on the teacher’s text because an API rarely hands over its logits. With an open-weight teacher you could match its whole output distribution, which is Hinton’s original method and carries more signal per example <a href="#src-hinton">[3]</a>.</p>
+  <ol id="wheel"></ol>
+  <div class="loop"></div>
+  <p class="loopt" id="looptext"></p>
+</section>
+
+<section id="s4" class="stage">
+  <h2>4. Break-even and verdict</h2>
+  <div id="verdict"></div>
+  <ol id="ladder" aria-label="The ladder, bottom rung first"></ol>
+  <p class="small">Climb only when the rung below fails a constraint or costs more. Chip Huyen’s rule of thumb fits the top two: fine-tuning is for form, retrieval is for facts <a href="#src-huyen">[5]</a>.</p>
+
+  <h3>The break-even volume, solved</h3>
+  <div id="solve"></div>
+  <div class="two eq">
+    <div>
+      <h3>Cumulative spend from day one</h3>
+      <p class="finding" id="payhead"></p>
+      <div class="fig" id="pay"></div>
+    </div>
+    <div>
+      <h3>Against every alternative</h3>
+      <p>Break-even against the dearest option flatters the project. Check it against the one you would really use.</p>
+      <div class="scroll"><table id="rivals"></table></div>
+    </div>
+  </div>
+</section>
+</div>
+</div>
+
+<div class="wrap lists">
+<section id="trust">
+  <h2>Can you trust these numbers?</h2>
+  <div id="checks"></div>
+  <details><summary>Predicted and published serving throughput, point by point</summary><div class="scroll"><table id="bench"></table></div></details>
+  <details><summary>The serving model</summary>
+    <p class="f">prefill = (2<i>N·P</i> + 4<i>L·d·P</i>²) / (0.60 · <i>F</i>)<br>step(<i>B</i>) = <i>N</i> / (0.92 · <i>BW</i>) + 2.1 ms + <i>B</i> · [2<i>L</i> · 1,024 · <i>C</i> / (0.92 · <i>BW</i>) + (2<i>N</i> + 4<i>L·d·C</i>) / (0.60 · <i>F</i>)]<br>GPU-seconds per request = prefill + <i>O</i> · step(<i>B</i>) / <i>B</i></p>
+    <p><i>N</i> is the parameter count, <i>F</i> = 1,979 TFLOPS (FP8) and <i>BW</i> = 3.35 TB/s on an H100 SXM. <i>C</i> = <i>P</i> + <i>O</i>/2 is the average context while decoding, with a KV cache of 2<i>L</i> · 1,024 bytes per token. <i>B</i> is the batch: at most 512, less if the KV cache runs out of the 90% of memory it may use. The 70B model runs on two cards at 90% of ideal speed. Waiting time before prefill is an M/D/1 queue at your average load.</p>
+    <p id="servenow"></p>
+  </details>
+</section>
+
+<section>
+  <h2>What this page leaves out</h2>
+  <ul>
+    <li><b>Quality.</b> Nothing here says a small model will match the frontier on your task. There is encouraging evidence on narrow tasks (224 of 310 LoRA-tuned small models beat GPT-4 in 2024 <a href="#src-land">[9]</a>), but your own eval has to pass before any of this math matters.</li>
+    <li><b>Your teacher’s terms.</b> Anthropic’s commercial terms, for one, bar using the service “to train competing AI models” <a href="#src-terms">[18]</a>. Ask whether your use is covered, or use an open-weight teacher.</li>
+    <li><b>Per-token LoRA hosting.</b> Some providers now serve your adapter on shared GPUs at the base model’s token price <a href="#src-fw">[19]</a>. That removes the idle-GPU floor, though not the setup, retraining and upkeep.</li>
+    <li><b>Batch discounts.</b> Anthropic’s Batch API halves both token prices for work that can wait, which halves the API lines and roughly doubles the break-even volume.</li>
+    <li><b>Tails and bursts.</b> Latencies are means at your average load, API speeds are medians. There is no p95, no autoscaling and no cold start. Leave headroom through the utilization ceiling.</li>
+    <li><b>Equal tokens.</b> All four strategies get the same prompt and output lengths. Output tokens include any thinking you are billed for.</li>
+    <li><b>Sharding.</b> Multi-GPU counts divide the total by 80 GB and assume nothing is duplicated. Card sizes are nominal.</li>
+    <li><b>Caching.</b> Requests arrive at random at a steady average rate and share one prefix, which lives five minutes after its last use. RAG prompts are assumed uncached, because the retrieved passages change each time.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Sources</h2>
+  <ol>
+    <li id="src-lora">Hu et al. (2021), <a href="https://arxiv.org/abs/2106.09685">LoRA: Low-Rank Adaptation of Large Language Models</a>. Parameter count, α/r scaling, rank ablation (Table 6), merging at no latency cost.</li>
+    <li id="src-qlora">Dettmers et al. (2023), <a href="https://arxiv.org/abs/2305.14314">QLoRA: Efficient Finetuning of Quantized LLMs</a>. NF4, double quantization at 0.127 bits per parameter, paged optimizers.</li>
+    <li id="src-hinton">Hinton, Vinyals and Dean (2015), <a href="https://arxiv.org/abs/1503.02531">Distilling the Knowledge in a Neural Network</a>.</li>
+    <li id="src-ovadia">Ovadia et al. (2023), <a href="https://arxiv.org/abs/2312.05934">Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs</a>. Table 2, current events, Mistral 7B.</li>
+    <li id="src-huyen">Chip Huyen (2025), <a href="https://www.oreilly.com/library/view/ai-engineering/9781098166298/ch07.html">AI Engineering</a>, O’Reilly. Chapter 7, Finetuning.</li>
+    <li>Rajbhandari et al. (2019), <a href="https://arxiv.org/abs/1910.02054">ZeRO</a>. 16 bytes per parameter for mixed-precision Adam.</li>
+    <li>Korthikanti et al. (2022), <a href="https://arxiv.org/abs/2205.05198">Reducing Activation Recomputation in Large Transformer Models</a>, and Chen et al. (2016), <a href="https://arxiv.org/abs/1604.06174">Training Deep Nets with Sublinear Memory Cost</a>.</li>
+    <li id="src-regret">Schulman et al. (2025), <a href="https://thinkingmachines.ai/blog/lora/">LoRA Without Regret</a>, Thinking Machines Lab.</li>
+    <li id="src-land">Zhao et al. (2024), <a href="https://arxiv.org/abs/2405.00732">LoRA Land: 310 Fine-tuned LLMs that Rival GPT-4</a>. Table 5.</li>
+    <li>Hugging Face, <a href="https://huggingface.co/docs/peft/developer_guides/troubleshooting">PEFT troubleshooting guide</a>. Adapters are stored in FP32 by default.</li>
+    <li>Anthropic, <a href="https://platform.claude.com/docs/en/about-claude/pricing">Claude API pricing</a>, including cache and batch rates.</li>
+    <li>Artificial Analysis, <a href="https://artificialanalysis.ai/models/claude-opus-5-5">Claude Opus 5.5</a>, <a href="https://artificialanalysis.ai/models/claude-sonnet-5-5">Sonnet 5.5</a> and <a href="https://artificialanalysis.ai/models/claude-haiku-5-5">Haiku 5.5</a> speed measurements at low effort.</li>
+    <li>NVIDIA, <a href="https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance">NIM LLM benchmarks</a> (used to fit the serving model) and <a href="https://nvidia.github.io/TensorRT-LLM/1.2.0rc2/developer-guide/perf-overview.html">TensorRT-LLM performance overview</a> (used to test it).</li>
+    <li>Red Hat, <a href="https://www.redhat.com/en/blog/efficient-and-reproducible-llm-inference-red-hat-mlperf-inference-v51-results">MLPerf Inference v5.1 results</a>, and NVIDIA, <a href="https://www.nvidia.com/en-us/data-center/h100/">H100 specifications</a>.</li>
+    <li>NVIDIA, <a href="https://docs.nvidia.com/nemo-framework/user-guide/25.04/performance/performance_summary.html">NeMo fine-tuning throughput</a>, and Raschka (2023), <a href="https://lightning.ai/blog/lora-insights">Finetuning LLMs with LoRA and QLoRA</a>: 10,060 s against 6,686 s for the same run.</li>
+    <li>Voyage AI, <a href="https://docs.voyageai.com/docs/pricing">embedding and reranker prices</a>.</li>
+    <li>American Compute, <a href="https://www.amcompute.com/gpu-cloud-prices/h100">H100 rental prices</a>. Median $3.49 an hour across 45 providers, October 2026.</li>
+    <li id="src-terms">Anthropic, <a href="https://www.anthropic.com/legal/commercial-terms">Commercial Terms of Service</a>, section D.4.</li>
+    <li id="src-fw">Fireworks AI, <a href="https://docs.fireworks.ai/serverless/specialized-model-inference/overview">Specialized Model Inference on Serverless</a>.</li>
+    <li id="src-unsloth">Unsloth, <a href="https://unsloth.ai/docs/basics/unsloth-benchmarks">context length benchmarks</a>. Hugging Face with Flash Attention 2, rank 32 on every linear layer, batch size 1.</li>
+    <li id="src-cce">Wijmans et al. (2024), <a href="https://arxiv.org/abs/2411.09009">Cut Your Losses in Large-Vocabulary Language Models</a>, and Hsu et al. (2024), <a href="https://arxiv.org/abs/2410.10989">Liger Kernel</a>.</li>
+  </ol>
+</section>
+</div>
+</main>
+<footer class="wrap small" id="selftest"></footer>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+'use strict';
+// ───────────────────────── Compute core: pure functions, no DOM ─────────────────────────
+const sum = (a, f = x => x) => a.reduce((s, x) => s + f(x), 0);
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const MONTH = 730 * 3600;                          // seconds in an average month
+const DAYS = 730 / 24;
+
+// Shapes from the models' Hugging Face configs. All four use 8 key/value heads of 128 dims.
+const MODELS = {
+  '8B':  { L: 32, d: 4096, f: 14336, H: 32, V: 128256, bias: 0, gpus: 1, ref: 'Llama 3.1 8B' },
+  '14B': { L: 48, d: 5120, f: 13824, H: 40, V: 152064, bias: 1, gpus: 1, ref: 'Qwen2.5 14B' },
+  '32B': { L: 64, d: 5120, f: 27648, H: 40, V: 152064, bias: 1, gpus: 1, ref: 'Qwen2.5 32B' },
+  '70B': { L: 80, d: 8192, f: 28672, H: 64, V: 128256, bias: 0, gpus: 2, ref: 'Llama 3.1 70B' },
+};
+const DK = 8 * 128;
+const TARGETS = { qv: ['q', 'v'], attn: ['q', 'k', 'v', 'o'], mlp: ['q', 'k', 'v', 'o', 'gate', 'up', 'down'] };
+const NF4 = 4 + 8 / 64 + 32 / (64 * 256);          // bits per weight, double quantization included
+
+// Every linear layer in one block as [d_in, d_out].
+const linears = m => ({ q: [m.d, m.d], k: [m.d, DK], v: [m.d, DK], o: [m.d, m.d], gate: [m.d, m.f], up: [m.d, m.f], down: [m.f, m.d] });
+
+function params(m) {
+  const lin = m.L * sum(Object.values(linears(m)), ([i, o]) => i * o);
+  const rest = m.bias * m.L * (m.d + 2 * DK) + (2 * m.L + 1) * m.d + 2 * m.V * m.d;   // biases, norms, embeddings + lm_head
+  return { lin, rest, all: lin + rest };
+}
+
+function lora(m, r, targets) {
+  const lin = linears(m);
+  const mods = TARGETS[targets].map(k => ({ k, din: lin[k][0], dout: lin[k][1], n: r * (lin[k][0] + lin[k][1]) }));
+  const perLayer = sum(mods, x => x.n);
+  return { mods, perLayer, total: m.L * perLayer };
+}
+
+// Bytes autograd keeps per token per layer (BF16 autocast, flash attention, no padding mask).
+// PEFT casts the input afresh for every adapted module, so each one keeps its own copy.
+function autograd(c) {
+  const m = MODELS[c.base], full = c.method === 'full', t = TARGETS[c.targets], on = (...k) => full ? 1 : k.filter(x => t.includes(x)).length;
+  const times2d = n => (n > 1 ? n + ' × ' : '') + '2d', qkv = on('q', 'k', 'v'), gu = on('gate', 'up');
+  return [
+    ['Inputs to both RMSNorms, upcast to FP32', 8 * m.d + 8, '2 × 4d + 8'],
+    ['RMSNorm outputs, for the norm weights’ own gradients', full ? 4 * m.d : 0, '2 × 2d'],
+    [full ? 'Input to Q, K and V' : 'Input to Q, K and V, a copy for each adapter', 2 * m.d * qkv, times2d(qkv)],
+    ['Q, K and V after rotary embedding', 2 * (m.d + 2 * DK), '2(d + 2 × 1,024)'],
+    ['Attention output and log-sum-exp', 2 * m.d + 4 * m.H, '2d + 4 × heads'],
+    [full ? 'Input to O, the same tensor as the attention output' : 'Input to O', full ? 0 : 2 * m.d * on('o'), '2d'],
+    [full ? 'Input to gate and up' : 'Input to gate and up, a copy for each adapter', 2 * m.d * gu, times2d(gu)],
+    ['SwiGLU: gate, SiLU(gate) and up', 6 * m.f, '3 × 2 × ffn'],
+    ['Input to down', 2 * m.f * on('down'), '2 × ffn'],
+    ['LoRA bottlenecks, A·x', full ? 0 : 2 * c.r * t.length, '2 × r × modules'],
+  ].map(([what, bytes, f]) => ({ what, f, bytes }));
+}
+
+function vram(c) {
+  const m = MODELS[c.base], p = params(m), full = c.method === 'full', q = c.method === 'qlora';
+  const trainable = full ? p.all : lora(m, c.r, c.targets).total;
+  const layer = sum(autograd(c), x => x.bytes);                     // bytes per token per layer
+  const loss = 12 * m.V, norm = 4 * m.d + 4 + (full ? 4 * m.d : 0); // FP32 log-probabilities and two gradients that size, then the final norm
+  const tokens = c.b * c.s, perTok = m.L * (c.gc ? 2 * m.d : layer) + loss + norm;
+  const part = {
+    weights: q ? p.lin * NF4 / 8 + p.rest * 2 : p.all * 2,
+    adapters: full ? 0 : trainable * 4,
+    grads: trainable * (full ? 2 : 4),
+    optim: trainable * (c.opt === 'adam8' ? 2 : full ? 12 : 8),     // full: FP32 master + m + v. LoRA: m + v
+    acts: tokens * perTok,
+  };
+  return { ...part, total: part.weights + part.adapters + part.grads + part.optim + part.acts, trainable, p, layer, loss, norm, tokens, perTok };
+}
+// What PEFT's prepare_model_for_kbit_training adds: embeddings, head, norms and hidden states in FP32, plus autocast's BF16 copy of the head.
+const upcast = (c, v) => { const m = MODELS[c.base]; return 2 * v.p.rest + 2 * m.V * m.d + v.tokens * m.L * (c.gc ? 2 * m.d : 6 * m.f); };
+
+// ── Serving your own model: a roofline. Prefill is limited by FLOPs, decode by memory bandwidth. ──
+const H100 = { mem: 80e9, bw: 3.35e12, fp8: 1.979e15, bf16: 0.9895e15 };
+const FIT = { comp: 0.598, bw: 0.924, step: 2.12e-3, t0: 6.94e-3, tp: 0.9, batch: 512 };   // fitted to NVIDIA NIM, 8B
+
+function serve(m, P, O) {
+  const N = params(m).all, g = m.gpus, tp = g > 1 ? FIT.tp : 1;
+  const F = H100.fp8 * g * FIT.comp * tp, B = H100.bw * g * FIT.bw * tp, kv = 2 * m.L * DK;    // FP8 cache: 1 byte each
+  const ctx = P + O / 2;
+  const pre = (2 * N * P + 4 * m.L * m.d * P * P) / F;              // prefill seconds per request
+  const a = N / B + FIT.step;                                       // decode step: read the FP8 weights once
+  const b = kv * ctx / B + (2 * N + 4 * m.L * m.d * ctx) / F;       // plus this much per request in the batch
+  const batch = Math.max(1, Math.min(FIT.batch, Math.floor((0.9 * H100.mem * g - N) / (kv * (P + O)))));
+  return { pre, a, b, batch, sec: pre + O * (a / batch + b) };      // replica-seconds per request at full batch
+}
+const peakTokens = (m, P, O) => O / serve(m, P, O).sec;
+
+function underLoad(sv, O, lambda) {                                 // steady state at lambda requests/s per replica
+  const rho = lambda * sv.pre, s = 1 - rho, B = lambda * O * sv.a / (s - lambda * O * sv.b);
+  const step = (sv.a + sv.b * B) / s;
+  return { ttft: FIT.t0 + step / 2 + sv.pre * (1 + rho / (2 * (1 - rho))), step, batch: B };
+}
+
+// ── API models: dollars per million tokens, output tokens/s, seconds to first token at 1k, 10k, 100k prompt tokens ──
+const API = {
+  opus:   { name: 'Claude Opus 5.5',   in: 4,   out: 20,  read: 0.20, write: 5,     tps: 109.7, ttft: [4.52, 7.49, 7.95] },
+  sonnet: { name: 'Claude Sonnet 5.5', in: 2,   out: 10,  read: 0.10, write: 2.5,   tps: 139.4, ttft: [0.91, 1.96, 8.75] },
+  haiku:  { name: 'Claude Haiku 5.5',  in: 0.1, out: 0.5, read: 0.01, write: 0.125, tps: 214.9, ttft: [5.01, 9.59, 8.82] },
+};
+const firstToken = ({ ttft: [x, y, z] }, P) => P <= 1e3 ? x : P <= 1e4 ? x + (y - x) * (P - 1e3) / 9e3 : y + (z - y) * (P - 1e4) / 9e4;
+
+const ASSUME = {
+  share: 0.8, amort: 12, floor: 2, ops: 2000, ragFix: 1000, ragSetup: 15000, ragReq: 0.0005, ragLat: 0.15, corpus: 5e6, embed: 0.06,
+  churn: 0.02, examples: 1e4, epochs: 3, judged: 1000, hours: 4, wage: 120,
+};
+
+const cacheHit = V => 1 - Math.exp(-V / MONTH * 300);               // chance the last request was under 5 minutes ago
+function perRequest(c, V = c.V) {
+  const A = API[c.api], M = API[c.mid], K = API.haiku, pre = c.share * c.P, h = cacheHit(V), cacheable = pre >= 512;
+  const frontier = (c.P * A.in + c.O * A.out) / 1e6;
+  const cached = cacheable ? ((c.P - pre) * A.in + pre * (h * A.read + (1 - h) * A.write) + c.O * A.out) / 1e6 : frontier;
+  return { frontier, cached, rag: (c.P * M.in + c.O * M.out) / 1e6 + c.ragReq, haiku: (c.P * K.in + c.O * K.out) / 1e6, h, pre, cacheable };
+}
+
+function retrain(c) {                                               // cost of one turn of the distillation flywheel
+  const N = params(MODELS[c.base]).all, one = perRequest(c).frontier;
+  const tokens = c.examples * Math.min(c.P + c.O, c.s) * c.epochs;
+  const passes = 2 + 2 + (c.method === 'full' ? 2 : 0) + (c.gc ? 2 : 0);      // FLOPs per token, in units of N
+  const gpuH = tokens * passes * N / (0.35 * H100.bf16) / 3600 * (c.method === 'qlora' ? 1.5 : 1);
+  const labels = c.examples * one, gpu = gpuH * c.gpu, judge = c.judged * one, human = c.hours * c.wage;
+  return { tokens, gpuH, labels, gpu, judge, human, total: labels + gpu + judge + human, runs: DAYS / c.every };
+}
+
+function hosting(c, V) {                                            // whole replicas, never fewer than the floor
+  const m = MODELS[c.base], sv = serve(m, c.P, c.O), cap = MONTH * c.util / sv.sec;
+  const replicas = Math.max(c.floor, Math.ceil(V / cap - 1e-9)), price = m.gpus * c.gpu * 730;
+  return { sv, cap, replicas, gpus: replicas * m.gpus, price, cost: replicas * price, busy: V * sv.sec / (replicas * MONTH) };
+}
+
+function costs(c, V = c.V) {
+  const u = perRequest(c, V), R = retrain(c), h = hosting(c, V);
+  const reindex = c.daily ? c.corpus * c.embed / 1e6 * DAYS : 0;    // re-embed the whole corpus every night
+  const ragFixed = c.ragFix + c.ragSetup / c.amort + reindex, opex = h.cost + R.runs * R.total + c.ops;
+  return { frontier: V * u.frontier, cached: V * u.cached, rag: V * u.rag + ragFixed, haiku: V * u.haiku, distilled: opex + c.setup / c.amort, opex, ragFixed, u, R, h, reindex };
+}
+
+// First volume at which the distilled model is no dearer: V·c1 = F + n(V)·G, with n a staircase.
+// An upward crossing always lies on a flat tread, so it is exact. From V2 on, no later step undoes it.
+function breakEven(c, who = 'frontier') {
+  const { h, R, ragFixed } = costs(c), G = h.price, F = c.setup / c.amort + R.runs * R.total + c.ops - (who === 'rag' ? ragFixed : 0);
+  let V = 1e6, c1;
+  for (let i = 0; i < 40; i++) {                                    // the loop only matters for caching, whose hit rate depends on V
+    c1 = perRequest(c, V)[who];
+    const gain = c1 * h.cap - G;
+    if (gain <= 0) return { never: true, V: Infinity, F, G, cap: h.cap, c1 };
+    const n = Math.max(c.floor, Math.ceil(F / gain - 1e-12)), n2 = Math.max(n, Math.ceil((F + G) / gain - 1e-12));
+    const next = Math.max(0, (F + n * G) / c1), done = Math.abs(next - V) <= 1e-9 * V;
+    if (done || who !== 'cached' || i === 39) return { never: false, V: next, n, F, G, cap: h.cap, c1, V2: n2 > n ? (F + n2 * G) / c1 : next };
+    V = next;
+  }
+}
+function payback(c, who = 'frontier') {                             // months until setup is earned back at the current volume
+  const k = costs(c), save = k[who] - k.opex;
+  return save <= 0 ? Infinity : c.setup / save;
+}
+
+function latency(c) {
+  const A = API[c.api], M = API[c.mid], u = perRequest(c), h = hosting(c, c.V), q = underLoad(h.sv, c.O, c.V / MONTH / h.replicas);
+  const row = (ttft, gen) => ({ ttft, total: ttft + gen });
+  return {
+    frontier: row(firstToken(A, c.P), c.O / A.tps),
+    cached: row(firstToken(A, u.cacheable ? c.P - u.h * u.pre : c.P), c.O / A.tps),
+    rag: row(firstToken(M, c.P) + c.ragLat, c.O / M.tps),
+    distilled: row(q.ttft, c.O * q.step), load: q,
+  };
+}
+
+// Ovadia et al. 2023, Table 2, Mistral 7B. A changed fact falls back to the untuned score until the next retrain.
+const OVADIA = { base: 0.481, rag: 0.875, tuned: 0.588 };
+const knows = (c, day) => OVADIA.base + (OVADIA.tuned - OVADIA.base) * (c.daily ? (1 - c.churn) ** (day % c.every) : 1);
+const knowsAvg = c => sum([...Array(c.every).keys()], d => knows(c, d)) / c.every;
+
+const LIMIT = 0.35, KEYS = ['frontier', 'cached', 'rag', 'distilled'];
+function verdict(c) {
+  const k = costs(c), lat = latency(c), fails = {};
+  for (const s of KEYS) {
+    fails[s] = [];
+    if (c.sla && lat[s].ttft > LIMIT) fails[s].push('sla');
+    if (c.daily && s !== 'rag' && !(s !== 'distilled' && c.corpus <= c.share * c.P)) fails[s].push('fresh');
+    if (s === 'distilled' && !c.traces) fails[s].push('traces');
+  }
+  const cheapest = list => list.reduce((a, b) => k[b] < k[a] ? b : a);
+  const passing = KEYS.filter(s => !fails[s].length);
+  // Distill the form, retrieve the facts: drift retraining stays monthly because retrieval handles freshness.
+  const both = k.h.cost + c.ops + c.setup / c.amort + retrain(c).total + k.ragFixed + c.V * c.ragReq;
+  const bothWorks = c.traces && (!c.sla || lat.distilled.ttft + c.ragLat <= LIMIT);
+  return { k, lat, fails, passing, pick: passing.length ? cheapest(passing) : bothWorks ? 'both' : null, cheapest: cheapest(KEYS), both };
+}
+
+const VMIN = 1e4, VMAX = 5e7;
+function curves(c) {                                                // points for the cost chart, with the staircase drawn exactly
+  const vs = Array.from({ length: 97 }, (_, i) => VMIN * (VMAX / VMIN) ** (i / 96)), ks = vs.map(v => costs(c, v)), out = {};
+  for (const s of KEYS) out[s] = vs.map((v, i) => [v, ks[i][s]]);
+  const { h, distilled } = ks[0], F = distilled - h.cost;
+  let n = h.replicas, y = distilled, pts = [[VMIN, y]];
+  if (VMAX / h.cap < 400) {
+    while (n * h.cap < VMAX) { pts.push([n * h.cap, y]); n++; y = F + n * h.price; pts.push([(n - 1) * h.cap, y]); }
+    out.distilled = [...pts, [VMAX, y]];
+  }
+  return out;
+}
+
+// ── Published numbers used only to test the model, never to draw it ──
+const BENCH = [   // [model, source, prompt, output, tokens/s]
+  ...[[128, 2048, 22714], [128, 4096, 14325], [500, 2000, 17660], [1000, 1000, 15220], [1000, 2000, 13899], [2048, 128, 3450], [2048, 2048, 9305], [5000, 500, 3459], [20000, 2000, 1351]].map(x => ['8B', 'TensorRT-LLM', ...x]),
+  ...[[128, 2048, 6651], [128, 4096, 4199], [500, 2000, 5222], [1000, 1000, 4205], [1000, 2000, 4146], [2048, 128, 762], [2048, 2048, 3082], [5000, 500, 898], [20000, 2000, 437]].map(x => ['70B', 'TensorRT-LLM', ...x]),
+  ['8B', 'MLPerf 5.1, vLLM', 778, 73, 5777],
+];
+const FILES = { '8B': [16060522496, 5702746390], '14B': [29540067328, 9932337381], '32B': [65527752704, 19215448542], '70B': [141107412992, 39518238595] };   // BF16 and NF4 checkpoint bytes
+const PEFT = { '8B': [6815744, 13631488, 41943040], '14B': [12582912, 25165824, 68812800], '32B': [16777216, 33554432, 134217728], '70B': [32768000, 65536000, 207093760] };   // get_peft_model at r = 16
+// Transformers 5.3 + PEFT, r = 16, autocast, traced on PyTorch 2.10. Rows: full, then LoRA on Q,V / all attention / + MLP.
+const SAVED = { '8B': [200840, 155848, 172296, 217448], '14B': [217256, 169192, 189736, 237960], '70B': [397576, 307528, 340360, 430568] };   // bytes per token per layer
+const PEAK = { '8B': [[1834508, 7999236], [1818124, 6539776], [1818124, 7079296], [1818124, 8579456]], '14B': [[2368012, 12304772], [2337292, 9970752], [2337292, 10981280], [2337292, 13381280]] };   // bytes per token at the peak of a whole step, checkpointing on and off
+// Longest sequence before out-of-memory, stock Hugging Face QLoRA, r = 32 on every layer, batch 1: [model, card GB, tokens]
+const LONGEST = [['8B', 12, 932], ['8B', 16, 2551], ['8B', 24, 5789], ['8B', 40, 12264], ['8B', 48, 15502], ['8B', 80, 28454], ['70B', 80, 6916]];
+const reached = () => LONGEST.map(([base, g, pub]) => {           // published length as a share of the one predicted here
+  const at = s => { const c = { ...DEFAULT, base, r: 32, b: 1, s, opt: 'adam8' }, v = vram(c); return v.total + upcast(c, v); };
+  return pub * (at(1) - at(0)) / (g * 1e9 - at(0));
+});
+const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+const benchErrors = () => BENCH.map(([b, , P, O, pub]) => peakTokens(MODELS[b], P, O) / pub - 1);
+
+// ───────────────────────── Self-test ─────────────────────────
+const DEFAULT = {
+  V: 5e4, P: 3000, O: 400, setup: 6e4, gpu: 3, util: 0.4, daily: false, sla: false, traces: true,
+  base: '8B', method: 'qlora', targets: 'mlp', r: 16, s: 4096, b: 2, gc: true, opt: 'adam', every: 30, api: 'opus', mid: 'sonnet', pin: null,
+};
+function selftest() {
+  let n = 0; const bad = [], ok = (name, pass) => { n++; if (!pass && !bad.includes(name)) bad.push(name); };
+  const near = (a, b, tol) => Math.abs(a - b) <= tol * Math.abs(b), base = { ...DEFAULT, ...ASSUME };
+  for (const b in MODELS) {
+    const m = MODELS[b], p = params(m);
+    ok('BF16 checkpoint bytes match Hugging Face exactly', p.all * 2 === FILES[b][0]);
+    ok('NF4 checkpoint bytes within 0.02% of the real files', near(vram({ ...base, base: b }).weights, FILES[b][1], 2e-4));
+    Object.keys(TARGETS).forEach((t, i) => {
+      for (const r of [1, 16, 64, 256]) {
+        let per = 0; for (const k of TARGETS[t]) { const [din, dout] = linears(m)[k]; per += r * (din + dout); }
+        ok('LoRA parameters = layers × Σ r(d_in + d_out)', lora(m, r, t).total === m.L * per);
+        ok('LoRA parameters match PEFT', lora(m, r, t).total === PEFT[b][i] / 16 * r);
+        for (const method of ['full', 'lora', 'qlora']) for (const gc of [true, false]) for (const opt of ['adam', 'adam8']) {
+          const v = vram({ ...base, base: b, targets: t, r, method, gc, opt });
+          ok('VRAM total = sum of its five parts', near(v.total, v.weights + v.adapters + v.grads + v.optim + v.acts, 1e-12) && v.total > 0);
+        }
+      }
+      const full = vram({ ...base, base: b, targets: t, method: 'full' }), q = vram({ ...base, base: b, targets: t });
+      ok('NF4 shrinks the quantized matrices about 4×', near(16 / NF4, 4, 0.04));
+      ok('Full FT to QLoRA shrinks the optimizer over 100× at r = 16', full.optim / q.optim > 100);
+    });
+    if (SAVED[b]) [['full', 'qv'], ['lora', 'qv'], ['lora', 'attn'], ['lora', 'mlp']].forEach(([method, targets], i) => {
+      const v = gc => vram({ ...base, base: b, method, targets, gc });
+      ok('Saved activations match autograd to the byte', v(true).layer === SAVED[b][i]);
+      if (PEAK[b]) ok('Peak activations within 1% of a traced training step', near(v(true).perTok, PEAK[b][i][0], 0.01) && near(v(false).perTok, PEAK[b][i][1], 0.01));
+    });
+  }
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = a => a[Math.floor(rnd() * a.length)];
+  for (let i = 0; i < 400; i++) {
+    const c = { ...base, V: VMIN * (VMAX / VMIN) ** rnd(), P: 500 * 32 ** rnd(), O: 100 * 20 ** rnd(), setup: pick([0, 6e4, 5e5]), gpu: 1.5 + 2.5 * rnd(), util: 0.02 + 0.88 * rnd(), base: pick(Object.keys(MODELS)),
+      api: pick(Object.keys(API)), daily: rnd() < 0.5, sla: rnd() < 0.5, traces: rnd() < 0.5, every: pick([1, 7, 30]), method: pick(['full', 'lora', 'qlora']) };
+    const be = breakEven(c), pb = payback(c), v = verdict(c), nums = [...KEYS.flatMap(s => [v.k[s], v.lat[s].ttft, v.lat[s].total]), v.both];
+    if (!be.never) { const k = costs(c, be.V); ok('Frontier cost = distilled cost at V*, within 1%', near(k.distilled, k.frontier, 0.01)); ok('Below V* the distilled model costs more', be.V < 2 || costs(c, be.V * 0.999).distilled > costs(c, be.V * 0.999).frontier); }
+    else ok('“Never” only when a full replica earns less than it costs', perRequest(c).frontier * v.k.h.cap <= v.k.h.price);
+    for (const who of ['cached', 'rag']) { const e = breakEven(c, who); if (!e.never && e.V > 100) { const k = costs(c, e.V); ok('Costs also match at V* against caching and RAG', near(k.distilled, k[who], 0.01)); } }
+    ok('Payback is never negative or NaN', pb >= 0 && !Number.isNaN(pb));
+    ok('Free setup pays back at once or never', payback({ ...c, setup: 0 }) === 0 || payback({ ...c, setup: 0 }) === Infinity);
+    ok('Every cost and latency is finite and positive', nums.every(x => Number.isFinite(x) && x > 0));
+  }
+  ok('A cheap API and idle GPUs never break even', breakEven({ ...base, api: 'haiku', util: 0.02 }).never);
+  ok('Payback at V* equals the amortization period', (() => { const e = breakEven(base); return near(payback({ ...base, V: e.V }), base.amort, 1e-6); })());
+  ok('Published context limits are 80 to 100% of the predicted ones', reached().every(x => x > 0.8 && x < 1));
+  ok('Held-out throughput: median error under 10%', median(benchErrors().map(Math.abs)) < 0.1);
+  (bad.length ? console.error : console.log)(bad.length ? 'SELFTEST FAIL' : 'SELFTEST PASS', bad.length ? bad : n + ' checks');
+  return { n, bad };
+}
+// ───────────────────────── Page ─────────────────────────
+const $ = id => document.getElementById(id);
+const nf = new Intl.NumberFormat('en-US'), nf2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const n0 = x => nf.format(Math.round(x));
+const sig = (x, k = 3) => String(+x.toPrecision(k));
+const short = x => x >= 1e12 ? 'over a trillion' : x >= 999.5e6 ? sig(x / 1e9) + 'B' : x >= 999.5e3 ? sig(x / 1e6) + 'M' : x >= 9999.5 ? sig(x / 1e3) + 'k' : n0(x);
+const usd = x => '$' + (x >= 9999.5 ? short(x) : x >= 9.995 ? n0(x) : x >= 0.1 ? x.toFixed(2) : sig(x));
+const price = x => '$' + sig(x);
+const gb = b => (b >= 99.95e9 ? n0(b / 1e9) : (b / 1e9).toFixed(b >= 9.995e9 ? 1 : 2)) + ' GB';
+const pct = (x, k = 0) => (100 * x).toFixed(k) + '%';
+const secs = t => t < 0.9995 ? Math.round(t * 1000) + ' ms' : t < 99.5 ? t.toFixed(1) + ' s' : n0(t) + ' s';
+const times = x => (x >= 10 ? n0(x) : x.toFixed(1)) + '×';
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const dur = m => m === Infinity ? 'never' : m === 0 ? 'at once' : m * 30.4 < 1 ? 'under a day' : m < 0.7 ? plural(Math.round(m * 30.4), 'day') : m < 2.5 ? Math.round(m * 30.4 / 7) + ' weeks' : m < 120 ? m.toFixed(1) + ' months' : 'over 10 years';
+const NEVER = 'Never breaks even at current GPU utilization';
+
+const per = (lo, hi, mant) => [0, 1, 2, 3, 4, 5, 6, 7].flatMap(e => mant.map(x => +(x * 10 ** e).toPrecision(3))).filter(x => x >= lo && x <= hi);
+const span = (lo, hi, step) => Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => +(lo + i * step).toFixed(4));
+const SLIDERS = {
+  V: { label: 'Requests per month', stops: per(VMIN, VMAX, [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3, 3.5, 4, 4.5, 5, 5.5, 6, 7, 8, 9]), fmt: short },
+  P: { label: 'Prompt tokens per request', stops: per(500, 16000, [1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9]), fmt: n0 },
+  O: { label: 'Output tokens per request', stops: per(100, 2000, [1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9]), fmt: n0 },
+  setup: { label: 'Setup cost', hint: 'engineering, eval set, synthetic data', stops: [0, 5e3, 1e4, 1.5e4, 2e4, 3e4, 4e4, 5e4, 6e4, 8e4, 1e5, 1.25e5, 1.5e5, 2e5, 2.5e5, 3e5, 4e5, 5e5], fmt: usd },
+  gpu: { label: 'GPU price per hour', stops: span(1.5, 4, 0.1), fmt: x => '$' + x.toFixed(2) },
+  util: { label: 'Utilization ceiling', hint: 'average share of peak throughput', stops: [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9], fmt: pct },
+  r: { label: 'LoRA rank r', stops: [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256], fmt: n0 },
+  s: { label: 'Sequence length', stops: [512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192], fmt: n0 },
+  b: { label: 'Micro-batch size', stops: span(1, 16, 1), fmt: n0 },
+  every: { label: 'Retrain every', stops: [1, 2, 3, 5, 7, 10, 14, 21, 30], fmt: x => plural(x, 'day') },
+};
+const RADIOS = {
+  base: ['Student model', Object.keys(MODELS).map(k => [k, k])],
+  targets: ['Adapted modules', [['qv', 'Q, V only'], ['attn', 'All attention'], ['mlp', '+ MLP']]],
+  method: ['Method', [['full', 'Full FT, BF16'], ['lora', 'LoRA, BF16'], ['qlora', 'QLoRA, NF4']]],
+  gc: ['Gradient checkpointing', [[true, 'On'], [false, 'Off']]],
+  opt: ['AdamW states', [['adam', 'FP32'], ['adam8', '8-bit paged']]],
+};
+const SWITCHES = {
+  daily: ['Knowledge changes daily', 'answers must use today’s facts'],
+  sla: ['Strict JSON, under 350 ms', 'and house style, time to first token'],
+  traces: ['10k+ verified traces', 'real prompts to learn from'],
+};
+const slider = k => { const c = SLIDERS[k]; return `<div class="ctl" data-ctl="${k}"><label for="c-${k}">${c.label}<output id="o-${k}" for="c-${k}"></output></label><input type="range" id="c-${k}" data-k="${k}" min="0" max="${c.stops.length - 1}" step="1">${c.hint ? `<small>${c.hint}</small>` : ''}${k === 's' ? '<small id="cut"></small>' : ''}</div>`; };
+const radio = k => `<fieldset class="ctl" data-ctl="${k}"><legend>${RADIOS[k][0]}</legend><div class="opts">${RADIOS[k][1].map(([v, t]) => `<label><input type="radio" name="${k}" value="${v}"><span>${t}<small id="cf-${k}-${v}"></small></span></label>`).join('')}</div></fieldset>`;
+const onoff = k => `<div class="ctl sw" data-ctl="${k}"><label><input type="checkbox" role="switch" id="c-${k}" data-k="${k}"><span>${SWITCHES[k][0]}<small>${SWITCHES[k][1]}</small></span></label></div>`;
+const chooser = (k, t) => `<div class="ctl" data-ctl="${k}"><label for="c-${k}">${t}</label><select id="c-${k}" data-k="${k}">${Object.entries(API).map(([v, a]) => `<option value="${v}">${a.name}</option>`).join('')}</select></div>`;
+
+const KNOBS = {   // key: [label, note, scale, min, max]
+  share: ['Cacheable share of the prompt, %', 'instructions and examples every request repeats', 100, 0, 100],
+  amort: ['Months to spread setup over', '', 1, 1, 60],
+  floor: ['Fewest replicas', 'two, so one can fail', 1, 1, 20],
+  ops: ['Upkeep of self-hosting, $ a month', 'on-call, patching, monitoring. Estimate', 1, 0, 1e6],
+  ragFix: ['Retrieval stack, $ a month', 'vector store and ingestion. Estimate', 1, 0, 1e6],
+  ragSetup: ['Retrieval build, $', 'estimate', 1, 0, 1e7],
+  ragReq: ['Retrieval per request, $', '20 passages × 500 tokens reranked at $0.05/M', 1, 0, 1],
+  ragLat: ['Retrieval latency, ms', 'embed, search, rerank. Estimate', 1000, 0, 5000],
+  corpus: ['Knowledge base, million tokens', 're-embedded every night when facts change', 1e-6, 0.001, 1e5],
+  embed: ['Embedding, $ per million tokens', 'voyage-4', 1, 0, 100],
+  churn: ['Facts that change per day, %', 'estimate', 100, 0, 100],
+  examples: ['Examples per retrain', 'the 10k traces, relabeled by the teacher', 1, 100, 1e7],
+  epochs: ['Epochs', '', 1, 1, 50],
+  judged: ['Eval cases judged per retrain', 'one frontier call each', 1, 0, 1e6],
+  hours: ['Human review per retrain, hours', 'sign-off before shipping', 1, 0, 1000],
+  wage: ['Reviewer cost, $ an hour', 'estimate', 1, 0, 1000],
+};
+
+let S = { ...DEFAULT, ...ASSUME }, M, view = 'q', active = { i: 0, step: 0 }, loaded = '';
+const nameOf = s => ({ frontier: 'Frontier prompting', cached: 'Frontier + caching', rag: 'RAG + mid-tier', distilled: `Distilled ${S.base}${S.method === 'full' ? '' : ' LoRA'}`, both: `Distilled ${S.base} + RAG` }[s] || 'Nothing passes');
+const DASH = { frontier: '', cached: '8 4', rag: '2 5', distilled: '' };
+const LIN = {
+  frontier: 'V P O api n1', cached: 'V P O api n1', rag: 'V P O mid daily n1', distilled: 'V P O setup gpu util base method gc s every n1 n2',
+  weights: 'base method', adapters: 'base targets r method', grads: 'base targets r method', optim: 'base targets r method opt', acts: 's b gc base targets method',
+};
+
+// ── Scenarios double as the guided tour: each sets the page state, then leaves you the controls ──
+const SCEN = [
+  { name: 'Early startup', at: 's3', set: {}, steps: [
+    ['50k requests', {}, () => `You send ${short(S.V)} requests a month and Frontier prompting costs ${usd(M.k.frontier)}. Caching the shared prefix takes that to ${usd(M.k.cached)}. The distilled model needs ${usd(M.k.h.cost)} of GPUs before it answers anything, and they would sit ${pct(1 - M.k.h.busy, 1)} idle.`],
+    ['Grow to 500k', { V: 5e5 }, () => `Ten times the traffic, ten times the API bill: ${usd(M.k.frontier)}. The distilled line hasn’t moved, because its GPUs were idle anyway. You are just short of break-even at ${short(M.be.V)}, and caching still costs half as much.`],
+    ['Grow to 5M', { V: 5e6 }, () => `Now the API lines have climbed past the staircase. The same two GPUs are ${pct(M.k.h.busy, 0)} busy, distilled costs ${usd(M.k.distilled)} against ${usd(M.k.cached)} with caching, and setup is earned back in ${dur(payback(S, 'cached'))}.`],
+  ] },
+  { name: 'Extraction at volume', at: 's3', set: { V: 1e7, P: 2000, O: 300, sla: true }, steps: [
+    ['10M requests, 350 ms', {}, () => `Ten million extractions a month at ${usd(M.k.u.frontier)} each is ${usd(M.k.frontier)}. Your own 8B does them for ${usd(M.k.distilled)}, earns its setup back in ${dur(M.pay)}, and finishes an answer in ${secs(M.lat.distilled.total)} where Frontier takes ${secs(M.lat.frontier.total)}. It is also the only option under 350 ms.`],
+    ['Price it against Haiku', { api: 'haiku' }, () => `The same traffic on the provider’s own small model costs ${usd(M.k.frontier)}. Break-even jumps to ${short(M.be.V)} requests, and distilling wins on latency alone. If your real rival is Haiku, run this check before you build anything.`],
+    ['Let the GPUs idle', { api: 'haiku', util: 0.08 }, () => `At ${pct(S.util)} utilization a replica handles ${short(M.k.h.cap)} requests a month. Haiku would bill ${usd(M.be.c1 * M.k.h.cap)} for those and the GPU costs ${usd(M.k.h.price)}. More volume only adds more GPUs that lose money, so the lines never cross.`],
+  ] },
+  { name: 'Facts change daily', at: 's3', set: { V: 3e5, P: 6000, O: 400, s: 8192, b: 1, daily: true, every: 1 }, steps: [
+    ['Retrain every night', {}, () => `${pct(S.churn)} of your facts change each day. Retraining every night costs ${usd(M.k.R.runs * M.k.R.total)} a month, and the tuned model still answers only ${pct(OVADIA.tuned, 1)} of questions about new facts. Retrieval answers ${pct(OVADIA.rag, 1)}, and re-embedding the whole knowledge base nightly costs ${usd(M.k.reindex)} a month.`],
+    ['Retrain weekly', { every: 7 }, () => `Weekly retraining brings the bill down to ${usd(M.k.R.runs * M.k.R.total)} and lets accuracy sag to ${pct(knows(S, 6), 1)} by day six. The schedule was never the problem. The ceiling is: even a fresh retrain trails retrieval by ${((OVADIA.rag - OVADIA.tuned) * 100).toFixed(0)} points.`],
+    ['Add the 350 ms limit', { sla: true }, () => `Now nothing passes alone. Retrieval through ${API[S.mid].name} takes ${secs(M.lat.rag.ttft)} to its first token, and the distilled model goes stale. Put the two rungs together: tune the small model for form and speed, and let it read retrieved facts.`],
+  ] },
+  { name: '70B on one 48 GB card', at: 'mem', set: { V: 1e6, P: 700, O: 200, base: '70B', targets: 'qv', s: 1024, b: 1 }, steps: [
+    ['Full fine-tune', { method: 'full', gc: false }, () => `Full fine-tuning takes 16 bytes per parameter: 2 for the weight, 2 for its gradient, 12 for Adam’s FP32 copy and two moments. At 70B that is ${gb(M.v.weights + M.v.grads + M.v.optim)} before one activation. You would need ${Math.ceil(M.v.total / 80e9)} H100s.`],
+    ['BF16 LoRA', { method: 'lora', gc: false }, () => `Freeze the weights, and gradients and Adam shrink to ${gb(M.v.grads + M.v.optim)} together. The total falls to ${gb(M.v.total)}. Most of what’s left is the frozen weights, still 2 bytes each.`],
+    ['QLoRA', { method: 'qlora', gc: false }, () => `NF4 packs the frozen matrices into ${NF4.toFixed(3)} bits per weight. ${gb(M.v.total)} is still too much for 48 GB, and activations are now ${pct(M.v.acts / M.v.total)} of it.`],
+    ['Add checkpointing', { method: 'qlora', gc: true, opt: 'adam8' }, () => `Keep one tensor per layer and recompute the rest. Activations drop to ${gb(M.v.acts)} and the total, ${gb(M.v.total)}, fits with ${(48 - M.v.total / 1e9).toFixed(1)} GB to spare. The margin is thinner than it looks: PEFT’s default setup casts the embeddings and hidden states to FP32, and then it doesn’t fit.`],
+  ] },
+  { name: 'Rank overkill', at: 's2', set: { V: 1e6, P: 1500, O: 300, targets: 'mlp', s: 2048, b: 4, pin: 16 }, steps: [
+    ['r = 256', { r: 256 }, () => { const low = vram({ ...S, r: 16 }); return `Rank 256 trains ${short(M.v.trainable)} numbers where rank 16 trains ${short(low.trainable)}. That is 16 times as many, and ${gb(M.v.total - low.total)} more VRAM for adapters, gradients and Adam. Rank 16 fits a ${card(low.total)}. This takes a ${card(M.v.total)}. In the LoRA paper, accuracy barely moved between rank 1 and rank 64.`; }],
+    ['8-bit Adam', { r: 256, opt: 'adam8' }, () => `Storing Adam’s two moments in 8 bits saves ${gb(vram({ ...S, opt: 'adam' }).total - M.v.total)}. At this rank it matters. At rank 16 the same switch saves ${gb(vram({ ...S, r: 16, opt: 'adam' }).total - vram({ ...S, r: 16 }).total)}.`],
+    ['Back to r = 16', { r: 16 }, () => `Same layers, rank 16: ${gb(M.v.total)}, with ${gb(M.v.adapters + M.v.grads + M.v.optim)} of it for everything you train. Cover every layer first, and raise the rank only when your eval says the adapter has run out of room.`],
+  ] },
+];
+function load(i, step = 0, scroll = false) {
+  const sc = SCEN[i], st = sc.steps[step];
+  active = { i, step };
+  S = { ...S, ...DEFAULT, ...sc.set, ...st[1] };                   // edited assumptions survive
+  if (!linears(MODELS[S.base])[view] || !TARGETS[S.targets].includes(view)) view = 'q';
+  sync(); render();
+  loaded = state();
+  active.text = st[2]();
+  coach();
+  document.querySelector('#scen [aria-pressed=true]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (scroll) $(sc.at).scrollIntoView();
+}
+const state = () => JSON.stringify([S, API]);
+function coach() {
+  const sc = SCEN[active.i], stale = state() !== loaded;
+  for (const s of ['s2', 'mem', 's3']) $('coach-' + s).hidden = s !== sc.at;
+  const box = $('coach-' + sc.at);
+  box.classList.toggle('stale', stale);
+  box.innerHTML = `<p><b>${active.i + 1}. ${sc.name}.</b> ${active.text}</p><div class="steps">${sc.steps.map(([t], j) => `<button type="button" class="btn" data-step="${j}" aria-pressed="${!stale && j === active.step}">${t}</button>`).join('')}${stale ? '<span class="small">You’ve changed the setup since. Press a step to reload it.</span>' : ''}</div>`;
+  document.querySelectorAll('#scen button').forEach((b, j) => b.setAttribute('aria-pressed', j === active.i && !stale));
+}
+
+// ── Small drawing helpers ──
+const tx = (x, y, s, cls = '', more = '') => `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" class="${cls}" ${more}>${s}</text>`;
+const rc = (x, y, w, h, fill, more = '') => `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(0, w).toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}" ${more}/>`;
+const ln = (x1, y1, x2, y2, stroke, w = 1, more = '') => `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${w}" ${more}/>`;
+const dot = (x, y, r, fill, more = '') => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${fill}" ${more}/>`;
+const line = (pts, s, w, more = '') => `<path d="M${pts.map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L')}" fill="none" stroke="var(--${s})" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round" ${DASH[s] ? `stroke-dasharray="${DASH[s]}"` : ''} ${more}/>`;
+const FIGS = ['spine', 'lora', 'mini', 'vram', 'tco', 'lat', 'fresh', 'pay'], width = {};      // read once per render, before any writes
+const draw = (id, H, label, inner, role = 'img') => { const W = width[id]; $(id).innerHTML = `<svg width="${W}" height="${H}" role="${role}" aria-label="${label}">${inner}</svg>`; };
+const swatch = fill => `<svg class="inline" width="14" height="14" aria-hidden="true"><rect width="14" height="14" rx="2" fill="${fill}"/></svg>`;
+const key = s => `<svg width="34" height="12" aria-hidden="true"><line x1="2" x2="32" y1="6" y2="6" stroke="var(--${s})" stroke-width="3" stroke-linecap="round" stroke-dasharray="${DASH[s] || 'none'}"/></svg>`;
+const sym = (t, color) => `<span class="sym" style="--c:var(--${color})">${t}</span>`;
+const mark = good => good ? '<b class="ok" aria-hidden="true">✓</b>' : '<b class="no" aria-hidden="true">✗</b>';
+const textW = s => s.length * 7.1;                                  // 13px system font, close enough to keep labels apart
+const tag = (x, y, s, gap, lo, hi, left, cls) => { const w = textW(s), l = x - gap - w >= lo, r = x + gap + w <= hi; return (left ? l || !r : l && !r) ? tx(Math.max(x - gap, lo + w), y, s, 'e ' + cls) : tx(Math.min(x + gap, hi - w), y, s, cls); };
+const nice = (max, n) => { const raw = max / n, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find(k => k * p >= raw) * p; return Array.from({ length: Math.floor(max / step + 1e-9) + 1 }, (_, i) => i * step); };
+
+// ── Engine A ──
+const SEG = [['weights', 'Base weights'], ['adapters', 'LoRA adapters'], ['grads', 'Gradients'], ['optim', 'Optimizer state'], ['acts', 'Activations']];
+const CARDS = [['RTX 4090', 24], ['L40S', 48], ['A100 or H100', 80]];
+const segFill = (k, c) => k === 'weights' && c.method !== 'full' ? 'url(#hatch)' : `var(--${k})`;
+function stack(v, c, x, y, h, px, tips) {
+  let at = x;
+  return SEG.map(([k]) => { const w = v[k] * px, r = w ? rc(at, y, Math.max(1.5, w - (w > 6 ? 2 : 0)), h, segFill(k, c), tips ? `rx="2" data-tip="v-${k}" data-lin="${LIN[k]}"` : '') : ''; at += w; return r; }).join('');
+}
+const axisMax = gb => gb <= 26 ? 28 : gb <= 52 ? 56 : gb <= 90 ? 96 : gb * 1.05;   // always shows the next card up
+const card = total => { const c = CARDS.find(([, g]) => total <= g * 1e9); return c && `${c[1]} GB ${c[0]}`; };
+const fits = total => card(total) ? `fits one ${card(total)}` : `needs ${Math.ceil(total / 80e9)} × 80 GB`;
+
+function vramRows() {
+  const c = S, v = M.v, m = MODELS[c.base], full = c.method === 'full', q = c.method === 'qlora', a8 = c.opt === 'adam8', T = short(v.trainable);
+  return {
+    weights: [q ? 'linear × 4.127 bits + the rest × 16 bits' : 'parameters × 2 bytes (BF16)', q ? `(${short(v.p.lin)} × ${NF4.toFixed(3)} + ${short(v.p.rest)} × 16) / 8` : `${short(v.p.all)} × 2`,
+      full ? 'You are training all of them, so nothing here is frozen.' : 'Frozen. Read on every pass, never updated.' + (q ? ' Embeddings, output head and norms stay in BF16.' : '')],
+    adapters: full ? ['none', '0', 'Full fine-tuning trains W itself.'] : ['trainable × 4 bytes (FP32)', `${T} × 4`, 'A and B for every adapted layer, in FP32 as PEFT stores them.'],
+    grads: [full ? 'trainable × 2 bytes (BF16)' : 'trainable × 4 bytes (FP32)', `${T} × ${full ? 2 : 4}`, 'One number per trainable parameter. Frozen weights get none. From the second accumulated micro-batch on, they share the card with the activations.'],
+    optim: [a8 ? 'trainable × 2 bytes (m and v in 8 bits)' : full ? 'trainable × 12 bytes (FP32 copy, m, v)' : 'trainable × 8 bytes (m and v in FP32)', `${T} × ${a8 ? 2 : full ? 12 : 8}`, a8 ? 'Adam’s two moments. “Paged” means they can spill to CPU memory in a spike.' : full ? 'Adam’s two moments plus an FP32 master copy of the BF16 weights.' : 'Adam’s two moments.'],
+    acts: [`tokens × (layers × ${c.gc ? '2d' : 'saved per layer'} + loss head)`, `${c.b} × ${n0(c.s)} × (${m.L} × ${n0(c.gc ? 2 * m.d : v.layer)} + ${n0(v.loss + v.norm)})`,
+      `${c.gc ? 'One hidden state per layer' : 'Everything autograd keeps for the backward pass'}, plus the loss over ${n0(m.V)} vocabulary entries, which is ${pct(v.loss / v.perTok)} of this. The rank hardly matters.`],
+  };
+}
+
+function drawAdapter() {
+  const c = S, m = MODELS[c.base], full = c.method === 'full', lin = linears(m), [din, dout] = lin[view], on = !full && TARGETS[c.targets].includes(view), W = width.lora;
+  $('mods').innerHTML = Object.keys(lin).map(k => { const used = full || TARGETS[c.targets].includes(k); return `<button type="button" class="btn ${used ? '' : 'off'}" data-view="${k}" aria-pressed="${k === view}" title="${full ? 'trained in full' : used ? 'adapted' : 'frozen, no adapter'}">${k}_proj</button>`; }).join('');
+  const A = Math.min(150, (W - 130) / 2.35), k = A / Math.max(din, dout), w = din * k, h = dout * k, t = Math.max(1.5, c.r / 256 * A * 0.3), cy = A / 2 + 6, y2 = A + 26;
+  const xB = A + 84, xA = xB + A * 0.3 + 26, mag = t / (c.r * k), dims = (a, b) => `${n0(a)} × ${n0(b)}`;
+  const thin = on ? 'fill="var(--distilled)"' : 'fill="none" stroke="var(--axis)" stroke-dasharray="4 3"';
+  const label = (x, name, size, count, cls) => tx(x, y2, name, 'c b ' + cls) + tx(x, y2 + 17, size, 'c') + tx(x, y2 + 34, count, 'c m');
+  draw('lora', A + 68, `W plus alpha over r times B times A for ${view}_proj: B is ${dout} by ${c.r}, A is ${c.r} by ${din}`,
+    rc((A - w) / 2, cy - h / 2, w, h, full ? 'var(--distilled)' : 'url(#hatch)', 'rx="2" data-tip="m-W" data-lin="base method"') +
+    tx(A + 14, cy + 6, '+', 'c xl') + tx(A + 50, cy + 5, 'α/r ×', 'c serif') +
+    `<g ${thin} data-lin="r targets base"><rect x="${(xB + (A * 0.3 - t) / 2).toFixed(1)}" y="${(cy - h / 2).toFixed(1)}" width="${t.toFixed(1)}" height="${h.toFixed(1)}" data-tip="m-B"/><rect x="${(xA + (A - w) / 2).toFixed(1)}" y="${(cy - t / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${t.toFixed(1)}" data-tip="m-A"/></g>` +
+    tx(xA - 13, cy + 6, '×', 'c', 'style="font-size:18px"') +
+    label(A / 2, full ? 'W, trained' : 'W, frozen', dims(dout, din), short(din * dout), '') +
+    (on ? label(xB + A * 0.15, 'B', dims(dout, c.r), n0(dout * c.r), '') + label(xA + A / 2, 'A', dims(c.r, din), n0(din * c.r), '') : label(xA + A * 0.2, full ? 'no adapter: W itself is trained' : 'no adapter on this layer', '', '', 'm')));
+  const L = M.lo, terms = L.mods.map(x => `${n0(x.din)} + ${n0(x.dout)}`);
+  $('trainable').innerHTML = full
+    ? `<p class="finding">All ${n0(M.v.p.all)} parameters are trainable.</p><p class="small">Rank and modules don’t apply. Pick LoRA or QLoRA below to bring the adapter back.</p>`
+    : `<p class="f">trainable = ${sym('layers', 'weights')} × ${sym('r', 'distilled')} × Σ(${sym('d<sub>in</sub>', 'weights')} + ${sym('d<sub>out</sub>', 'weights')})<br>= ${m.L} × ${c.r} × ${L.mods.length > 2 ? n0(L.perLayer / c.r) : `(${terms.join(' + ')})`} = <b>${n0(L.total)}</b></p>
+       <p class="finding">That is ${sig(100 * L.total / M.v.p.all, 2)}% of the base model’s ${short(M.v.p.all)} parameters.</p>
+       <p class="small">${on ? `B and A are drawn ${times(mag)} thicker than scale. ` : ''}With α held at 32, α/r is ${sig(32 / c.r, 3)} here. It rescales the update, like a learning rate, and costs no memory.</p>`;
+  $('modtable').innerHTML = `<thead><tr><th>Module</th><th class="n">d<sub>in</sub> → d<sub>out</sub></th><th class="n">Weights in W</th><th class="n">r(d<sub>in</sub> + d<sub>out</sub>)</th><th class="n">× ${m.L} layers</th></tr></thead><tbody>${Object.entries(lin).map(([k, [i, o]]) => { const u = !full && TARGETS[c.targets].includes(k), n = c.r * (i + o); return `<tr class="${u ? '' : 'dim'}"><td>${k}_proj${u ? '' : full ? ', trained in full' : ', frozen'}</td><td class="n">${n0(i)} → ${n0(o)}</td><td class="n">${n0(i * o)}</td><td class="n">${u ? n0(n) : '0'}</td><td class="n">${u ? n0(n * m.L) : '0'}</td></tr>`; }).join('')}<tr class="sum"><td>${full ? 'Adapters' : 'Trainable'}</td><td></td><td></td><td class="n">${full ? 0 : n0(L.perLayer)}</td><td class="n">${full ? 0 : n0(L.total)}</td></tr></tbody>`;
+}
+
+function drawVram() {
+  const c = S, v = M.v, W = width.vram, pin = c.pin ? { ...c, r: c.pin } : null, pv = pin && vram(pin), D = axisMax(Math.max(v.total, pv ? pv.total : 0) / 1e9), up = c.method === 'qlora' ? upcast(c, v) : 0;
+  const px = W / D / 1e9, big = D > 320, y = 22, yl = y + 44, axis = pv ? yl + 36 : yl + 12;
+  let g = '', last = -99;
+  if (big) { for (let x = 80; x < D; x += 80) g += ln(x * px * 1e9, y - 6, x * px * 1e9, y + 34, 'var(--ink)', 1); g += tx(0, 11, 'each tick is one more 80 GB card', 'm'); }
+  else for (const [name, cap] of CARDS) if (cap < D) { const x = cap * px * 1e9, t = W > 640 ? `${cap} GB ${name}` : cap + ' GB'; g += ln(x, 2, x, y + 34, 'var(--ink)', 1.5); if (x - textW(t) - 8 > last) { g += tx(x - 6, 11, t, 'e'); last = x; } }
+  g += stack(v, c, 0, y, 28, px, true);
+  let at = 0; for (const [k, name] of SEG) { const w = v[k] * px, t = `${name} ${gb(v[k])}`; if (w > textW(t)) g += tx(at + 1, yl, t, ''); at += w; }
+  if (pv) g += stack(pv, pin, 0, yl + 10, 9, px) + tx(Math.min(pv.total * px + 8, W - 170), yl + 19, `pinned at r = ${c.pin}: ${gb(pv.total)}`, 'm');
+  g += ln(0, axis, W, axis, 'var(--axis)') + nice(D, W > 640 ? 6 : 4).map(t => ln(t * px * 1e9, axis, t * px * 1e9, axis + 4, 'var(--axis)') + (t * px * 1e9 < W - 20 ? tx(t * px * 1e9, axis + 18, t ? n0(t) : '0 GB', t ? 'c m' : 'm') : '')).join('');
+  draw('vram', axis + 24, `Training memory, ${gb(v.total)} in total. ${SEG.map(([k, n]) => `${n} ${gb(v[k])}`).join(', ')}`, g);
+  const mx = width.mini / D / 1e9, marks = big ? [80] : CARDS.map(([, g]) => g).filter(g => g < D);
+  draw('mini', pv ? 86 : 70, `Training memory ${gb(v.total)}`, tx(0, 13, `Training memory: ${gb(v.total)}`, 'b') + stack(v, c, 0, 24, 15, mx, true) + (pv ? stack(pv, pin, 0, 44, 6, mx) : '') +
+    marks.map(g => ln(g * mx * 1e9, 20, g * mx * 1e9, pv ? 54 : 43, 'var(--ink)', 1.5) + tx(clamp(g * mx * 1e9, 22, width.mini - 22), pv ? 69 : 58, g + ' GB', 'c m')).join('') + (pv ? tx(0, 69, `r = ${c.pin}: ${gb(pv.total)}`, 'm') : ''));
+  $('vramhead').innerHTML = `${gb(v.total)} at peak. ${c.method === 'full' ? 'Full fine-tuning' : c.method === 'lora' ? 'LoRA' : 'QLoRA'} on ${MODELS[c.base].ref} ${fits(v.total)}.${up && card(v.total) !== card(v.total + up) ? ` PEFT’s FP32 default would make it ${gb(v.total + up)}.` : ''}`;
+  $('cards').innerHTML = CARDS.map(([n, g]) => { const d = g - v.total / 1e9; return `<div><b>${n}, ${g} GB</b>${d >= 0 ? `${mark(true)} fits, ${d.toFixed(1)} GB spare` : `${mark(false)} ${d < -100 ? n0(-d) : (-d).toFixed(1)} GB over`}</div>`; }).join('') + `<div><b>Multi-GPU</b>${v.total > 80e9 ? `${mark(true)} ${Math.ceil(v.total / 80e9)} × 80 GB` : 'not needed'}</div>`;
+  const rows = vramRows();
+  $('ledger').innerHTML = `<thead><tr><th>On the card</th><th>How it’s counted</th><th class="n">GB</th><th class="n">Share</th></tr></thead><tbody>${SEG.map(([k, n]) => `<tr tabindex="0" data-tip="v-${k}" data-lin="${LIN[k]}" class="${v[k] ? '' : 'dim'}"><td>${swatch(segFill(k, c))} ${n}</td><td>${rows[k][0]}</td><td class="n">${nf2.format(v[k] / 1e9)}</td><td class="n">${pct(v[k] / v.total, v[k] / v.total < 0.1 ? 1 : 0)}</td></tr>`).join('')}<tr class="sum"><td>Total</td><td></td><td class="n">${nf2.format(v.total / 1e9)}</td><td class="n">100%</td></tr></tbody>`;
+  const m = MODELS[c.base], row = (what, f, x, cls = x ? '' : 'dim') => `<tr class="${cls}"><td>${what}</td><td>${f}</td><td class="n">${n0(x)}</td></tr>`;
+  $('autograd').innerHTML = `<thead><tr><th>Held for the backward pass</th><th>Bytes</th><th class="n">Per token</th></tr></thead><tbody>${autograd(c).map(x => row(x.what, x.f, x.bytes)).join('')}${row('One layer', '', v.layer, 'sum')}${row('One layer, checkpointed', '2d', 2 * m.d, c.gc ? 'sum' : 'dim')}${row('The loss: log-probabilities and two gradients, all FP32', '3 × 4 × vocabulary', v.loss)}${row('The final norm', c.method === 'full' ? '4d + 4 + 4d' : '4d + 4', v.norm)}${row(`${m.L} ${c.gc ? 'checkpointed ' : ''}layers, the loss and the norm`, '', v.perTok, 'sum')}</tbody>`;
+  const copies = c.method === 'full' ? 0 : Math.max(0, 2 * v.trainable - (c.gc ? 2 * m.V * v.tokens : 0)), mask = c.gc ? 0 : 4 * (m.d - DK) * v.tokens * m.L, R = reached(), plus = (x, none) => x ? '+' + gb(x) : none;
+  $('leftout').innerHTML = `<ul><li><b>PEFT’s FP32 default, ${plus(up, 'not in this setup')}.</b> <code>prepare_model_for_kbit_training</code> casts the embeddings, the output head and every hidden state to FP32.</li><li><b>BF16 copies of the adapters, ${plus(copies, 'nothing here')}.</b> Autocast makes one for the forward pass, and without checkpointing it lives until the backward pass.</li><li><b>Padding masks, ${plus(mask, 'nothing here')}.</b> With a mask, Hugging Face repeats K and V for every attention head.</li><li><b>Allocator overhead.</b> Published Hugging Face runs reached ${pct(Math.min(...R))} to ${pct(Math.max(...R))} of the sequence length this accounting allows <a href="#src-unsloth">[20]</a>. Add a fifth to the activations, and up to a gigabyte for the CUDA context.</li><li><b>A chunked loss, −${gb(v.loss * v.tokens)}.</b> Cut Cross-Entropy and Liger never hold every logit at once <a href="#src-cce">[21]</a>. With checkpointing on, the loss is more than half of all activations.</li></ul>`;
+  $('cut').innerHTML = c.s < c.P + c.O ? `<span class="no">✗</span> cuts your ${n0(c.P + c.O)}-token examples short` : '';
+  // What each option would cost, with everything else as it is
+  const put = (k, v) => { $(`cf-${k}-${v}`).textContent = gb(vram({ ...c, [k]: v }).total); };
+  for (const k of ['method', 'gc', 'opt', 'targets', 'base']) RADIOS[k][1].forEach(([v]) => put(k, v));
+}
+
+// ── Engine B ──
+const WHY = { sla: s => `first token takes ${secs(M.lat[s].ttft)}`, fresh: s => s === 'distilled' ? 'facts go stale between retrains' : 'can’t see today’s facts', traces: () => 'no verified traces to learn from' };
+const why = s => M.fails[s].map(f => WHY[f](s)).join('; ');
+
+function formula(s, V = S.V, k = costs(S, V)) {
+  const c = S, A = API[c.api], B = API[c.mid], u = k.u, vol = n0(V), miss = u.cacheable;
+  return {
+    frontier: [`${sym('V', 'frontier')} × (P·p<sub>in</sub> + O·p<sub>out</sub>)`, `${vol} × (${n0(c.P)} × ${price(A.in)} + ${n0(c.O)} × ${price(A.out)}) / 10⁶`],
+    cached: miss ? [`${sym('V', 'cached')} × ((1 − s)P·p<sub>in</sub> + sP(h·p<sub>read</sub> + (1 − h)·p<sub>write</sub>) + O·p<sub>out</sub>)`, `${vol} × (${n0(c.P - u.pre)} × ${price(A.in)} + ${n0(u.pre)} × (${u.h.toFixed(3)} × ${price(A.read)} + ${(1 - u.h).toFixed(3)} × ${price(A.write)}) + ${n0(c.O)} × ${price(A.out)}) / 10⁶`]
+      : ['the shared prefix is under 512 tokens, too short to cache', `${vol} × ${usd(u.frontier)}`],
+    rag: [`${sym('V', 'rag')} × (P·p<sub>in</sub> + O·p<sub>out</sub> + retrieval) + fixed + build / ${c.amort}${c.daily ? ' + re-indexing' : ''}`, `${vol} × ((${n0(c.P)} × ${price(B.in)} + ${n0(c.O)} × ${price(B.out)}) / 10⁶ + ${price(c.ragReq)}) + ${usd(c.ragFix)} + ${usd(c.ragSetup / c.amort)}${c.daily ? ` + ${usd(k.reindex)}` : ''}`],
+    distilled: [`${sym('GPUs', 'distilled')} × $/h × 730 + retrains × ${sym('R', 'distilled')} + upkeep + ${sym('setup', 'distilled')} / ${c.amort}`, `${k.h.gpus} × $${c.gpu.toFixed(2)} × 730 + ${k.R.runs.toFixed(1)} × ${usd(k.R.total)} + ${usd(c.ops)} + ${usd(c.setup / c.amort)}`],
+  }[s];
+}
+const X = (W, l, r) => ({ x: v => l + Math.log10(v / VMIN) / Math.log10(VMAX / VMIN) * (W - l - r), v: x => VMIN * (VMAX / VMIN) ** clamp((x - l) / (W - l - r), 0, 1) });
+let tcoGeo;
+function drawTco() {
+  const W = width.tco, narrow = W < 620, H = narrow ? 330 : 400, l = 52, r = narrow ? 12 : 156, t = 30, b = 44, ax = X(W, l, r), cv = M.cv, be = M.be;
+  const ends = KEYS.flatMap(s => cv[s].map(p => p[1])), y0 = Math.floor(Math.log10(Math.min(...ends))), y1 = Math.ceil(Math.log10(Math.max(...ends)) - 0.05);
+  const Y = y => H - b - (Math.log10(y) - y0) / (y1 - y0) * (H - t - b), dim = s => M.fails[s].length ? 0.4 : 1;
+  tcoGeo = { ax, Y, l, r, t, b, W, H };
+  let g = '', under = '';
+  if (!be.never && be.V < VMAX) { const x = ax.x(Math.max(VMIN, be.V)); g += rc(x, t, W - r - x, H - t - b, 'var(--distilled)', 'opacity=".08"'); under = W - r - x > 190 ? tx(W - r - 8, H - b - 10, 'cheaper than Frontier here', 'e m') : ''; }
+  for (let e = y0; e <= y1; e++) g += ln(l, Y(10 ** e), W - r, Y(10 ** e), 'var(--grid)') + tx(l - 8, Y(10 ** e) + 4, '$' + (e >= 6 ? 10 ** (e - 6) + 'M' : e >= 3 ? 10 ** (e - 3) + 'k' : 10 ** e), 'e m');
+  for (const v of [1e4, 1e5, 1e6, 1e7]) g += ln(ax.x(v), t, ax.x(v), H - b, 'var(--grid)') + tx(ax.x(v), H - b + 18, short(v), 'c m');
+  g += ln(l, H - b, W - r, H - b, 'var(--axis)') + tx((l + W - r) / 2, H - 6, 'requests per month, log scale', 'c m') + under;
+  for (const s of KEYS) g += line(cv[s].map(([v, y]) => [ax.x(v), Y(y)]), s, s === 'distilled' ? 3 : 2.2, `opacity="${dim(s)}"`);
+  if (!narrow) {                                                    // names at the line ends, spread apart with leaders
+    const tags = KEYS.map(s => ({ s, y: Y(cv[s].at(-1)[1]) })).sort((p, q) => p.y - q.y);
+    tags.forEach((q, i) => { q.at = i ? Math.max(q.y, tags[i - 1].at + 18) : q.y; });
+    const over = tags.at(-1).at - (H - b); if (over > 0) tags.forEach(q => { q.at -= over; });
+    for (const { s, y, at } of tags) g += ln(W - r + 2, y, W - r + 14, at, 'var(--axis)') + tx(W - r + 18, at + 4, (M.fails[s].length ? '✗ ' : '') + nameOf(s), M.fails[s].length ? 'm' : '');
+  }
+  const xv = ax.x(S.V);
+  g += ln(xv, t - 4, xv, H - b, 'var(--ink)', 1.8) + `<path d="M${xv - 7} ${H - b + 1}h14l-7 -10z" fill="var(--ink)"/>` + tx(clamp(xv, l + 50, W - r - 50), 16, `you: ${short(S.V)} a month`, 'c b');
+  for (const s of KEYS) g += dot(xv, Y(M.k[s]), 5, `var(--${s})`, 'stroke="var(--bg)" stroke-width="2"');
+  const be2 = M.beCached;
+  if (!be2.never && be2.V > VMIN && be2.V < VMAX) { const x = ax.x(be2.V), y = Y(costs(S, be2.V).distilled); g += dot(x, y, 5, 'var(--bg)', 'stroke="var(--cached)" stroke-width="2.5"') + tag(x, y + 23, `against caching ${short(be2.V)}`, 4, l, W - 2, false, 'm'); }
+  if (!be.never && be.V >= VMIN && be.V < VMAX) { const x = ax.x(be.V), y = Y(be.c1 * be.V); g += dot(x, y, 7, 'var(--bg)', 'stroke="var(--distilled)" stroke-width="3"') + tag(x, y - 13, `break-even V* ${short(be.V)}`, 11, l, W - 2, true, 'b'); }
+  else g += tx(l + 4, t + 16, be.never ? NEVER : be.V < VMIN ? `break-even at ${short(be.V)}, left of this chart` : `break-even at ${short(be.V)}, right of this chart`, 'b');
+  g += '<g id="cross"></g>';
+  draw('tco', H, `Monthly cost of four strategies from 10 thousand to 50 million requests. At ${short(S.V)}: ${KEYS.map(s => nameOf(s) + ' ' + usd(M.k[s])).join(', ')}`, g);
+  const c0 = M.fails[M.pick] ? M.pick : null, ratio = S.V / be.V;
+  $('tcohead').textContent = be.never ? `${NEVER}. A full replica replaces ${usd(be.c1 * be.cap)} of API calls a month and costs ${usd(be.G)}.`
+    : `At ${short(S.V)} requests you are ${Math.abs(ratio - 1) < 0.05 ? 'right at' : ratio < 1 ? times(1 / ratio) + ' short of' : times(ratio) + ' past'} break-even. ` + (c0 ? `${nameOf(c0)} is the cheapest that ${KEYS.every(s => !M.fails[s].length) ? 'passes' : 'meets your constraints'}, at ${usd(M.k[c0])} a month${c0 === 'distilled' ? ` against ${usd(M.k.frontier)} for Frontier prompting` : ''}.` : 'No single strategy meets your constraints.');
+  $('legend').innerHTML = KEYS.map(s => `<div tabindex="0" data-tip="c-${s}" data-lin="${LIN[s]}">${key(s)}<span><b>${nameOf(s)}</b><br>${usd(M.k[s])} a month<br>${M.fails[s].length ? `${mark(false)} ${why(s)}` : `${mark(true)} passes every constraint`}</span></div>`).join('');
+  $('formulas').innerHTML = KEYS.map(s => { const [a, b2] = formula(s, S.V, M.k); return `<p class="f">${key(s).replace('<svg', '<svg class="inline"')} <b>${nameOf(s)}</b><br>${a}<br>= ${b2}<br>= <b>${usd(M.k[s])}</b></p>`; }).join('') +
+    `<p class="small">One request takes ${sig(M.k.h.sv.sec, 2)} GPU-${MODELS[S.base].gpus > 1 ? 'pair ' : ''}seconds at a batch of ${M.k.h.sv.batch}. At ${pct(S.util)} of peak, a replica handles ${short(M.k.h.cap)} a month. Cache hit rate h = 1 − e<sup>−requests in 5 min</sup> = ${pct(M.k.u.h, 1)}.</p>`;
+}
+
+function drawLatency() {
+  const W = width.lat, row = 46, H = row * 4 + 42, x = t => 8 + clamp((Math.log10(t) + 2) / 4, 0, 1) * (W - 16), yb = row * 4 + 4, lim = x(LIMIT);
+  let g = [0.01, 0.1, 1, 10, 100].map(t => ln(x(t), 0, x(t), yb, 'var(--grid)') + tx(x(t), yb + 18, t < 1 ? t * 1000 + ' ms' : t + ' s', t === 0.01 ? 'm' : t === 100 ? 'e m' : 'c m')).join('');
+  g += ln(lim, 0, lim, yb, S.sla ? 'var(--bad)' : 'var(--axis)', 2, S.sla ? '' : 'stroke-dasharray="4 4"') + tx(lim, yb + 36, S.sla ? '350 ms limit' : '350 ms limit, off', 'c ' + (S.sla ? 'b' : 'm'));
+  KEYS.forEach((s, i) => { const { ttft, total } = M.lat[s], y = i * row + 31, a = x(ttft), b = x(total);
+    g += `<g data-tip="l-${s}" data-lin="${s === 'distilled' ? 'V P O util base' : s === 'rag' ? 'P O mid' : 'P O api'}">` + rc(0, i * row, W, row, 'transparent') + ln(a, y, b, y, `var(--${s})`, 4, 'opacity=".45"') + dot(a, y, 7, `var(--${s})`) + dot(b, y, 5.5, 'var(--bg)', `stroke="var(--${s})" stroke-width="3"`) +
+      tx(2, y - 14, (S.sla ? (ttft <= LIMIT ? '✓ ' : '✗ ') : '') + nameOf(s), 'b') + tx(W - 2, y - 14, `${secs(ttft)} → ${secs(total)}`, 'e') + '</g>'; });
+  draw('lat', H, KEYS.map(s => `${nameOf(s)}: first token ${secs(M.lat[s].ttft)}, whole answer ${secs(M.lat[s].total)}`).join('. '), g);
+  const f = M.lat.frontier, d = M.lat.distilled;
+  $('lathead').textContent = d.total < f.total ? `The distilled ${S.base} starts ${times(f.ttft / d.ttft)} sooner and finishes ${times(f.total / d.total)} sooner than Frontier.` : `The distilled ${S.base} starts ${times(f.ttft / d.ttft)} sooner but writes more slowly, so it finishes ${times(d.total / f.total)} later than Frontier.`;
+}
+
+function drawFresh() {
+  const W = width.fresh, H = 218, l = 40, r = 8, t = 8, b = 34, x = d => l + d / 30 * (W - l - r), y = a => H - b - (a - 0.4) / 0.5 * (H - t - b), c = S;
+  let g = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map(a => ln(l, y(a), W - r, y(a), 'var(--grid)') + tx(l - 7, y(a) + 4, pct(a), 'e m')).join('') + [0, 10, 20, 30].map(d => tx(x(d), H - b + 18, d ? String(d) : 'day 0', d === 30 ? 'e m' : d ? 'c m' : 'm')).join('');
+  const pts = []; for (let d = 0; d < 30; d++) { pts.push([x(d), y(knows(c, d))]); if ((d + 1) % c.every === 0 && d < 29) pts.push([x(d + 0.98), y(knows({ ...c, every: 99 }, (d % c.every) + 0.98))]); }
+  pts.push([x(30), y(knows({ ...c, every: 99 }, 29 % c.every + 1))]);
+  g += `<g data-tip="k-base">${ln(l, y(OVADIA.base), W - r, y(OVADIA.base), 'var(--axis)', 2, 'stroke-dasharray="2 5"')}${rc(l, y(OVADIA.base) - 4, W - l - r, 16, 'transparent')}</g>` + tx(l + 6, y(OVADIA.base) + 17, 'untuned model 48.1%', 'm') +
+    `<g data-tip="k-rag" data-lin="daily">${line([[l, y(OVADIA.rag)], [W - r, y(OVADIA.rag)]], 'rag', 3)}${rc(l, y(OVADIA.rag) - 10, W - l - r, 20, 'transparent')}</g>` + tx(l + 6, y(OVADIA.rag) + 20, 'retrieval 87.5%', 'b') +
+    `<g data-tip="k-tuned" data-lin="daily every">${line(pts, 'distilled', 3)}${rc(l, y(OVADIA.tuned) - 10, W - l - r, 30, 'transparent')}</g>` + tx(l + 6, y(OVADIA.tuned) - 9, `fine-tuned, ${c.daily ? 'average ' + pct(knowsAvg(c), 1) : pct(OVADIA.tuned, 1)}`, 'b');
+  draw('fresh', H, `Accuracy on new facts over 30 days: retrieval 87.5%, fine-tuned ${pct(knowsAvg(c), 1)} on average, untuned 48.1%`, g);
+  $('freshhead').textContent = c.daily ? `${plural(Math.round(M.k.R.runs), 'retrain')} a month cost ${usd(M.k.R.runs * M.k.R.total)} and still trail retrieval by ${((OVADIA.rag - knowsAvg(c)) * 100).toFixed(0)} points.` : 'Your facts are stable, so nothing here goes stale.';
+}
+
+function drawWheel() {
+  const R = M.k.R, c = S, off = !c.traces, days = c.examples / c.V * DAYS, span = days < 1 / 24 ? plural(Math.ceil(days * 1440), 'minute') : days < 1 ? plural(+sig(days * 24, 2), 'hour') : plural(+sig(days, 2), 'day');
+  $('wheel').innerHTML = [
+    ['Production traces', off ? 'You don’t have them yet. Nothing to learn from, no eval to pass.' : `${n0(c.examples)} verified prompts, ${span} of your traffic`],
+    ['The teacher labels', `${n0(c.examples)} × ${usd(M.k.u.frontier)}<br>= ${usd(R.labels)}`],
+    ['The student trains', `${short(R.tokens)} tokens, ${sig(R.gpuH, 2)} GPU-hours<br>= ${usd(R.gpu)}`],
+    ['An eval gates it', `${n0(c.judged)} judged cases, ${usd(R.judge)}<br>${c.hours} h of review, ${usd(R.human)}`],
+    ['It ships', `${usd(R.total)} a turn, ${R.runs.toFixed(1)} a month<br>= ${usd(R.total * R.runs)} a month`],
+  ].map(([a, b], i) => `<li class="${off && i === 0 ? 'gone' : ''}" data-lin="${['V traces', 'P O api', 'base method gc s P O gpu', 'P O api', 'every daily'][i]}"><b>${off && i === 0 ? '✗ ' : ''}${a}</b>${b}</li>`).join('');
+  $('looptext').innerHTML = off ? `Distilling is locked until you log and verify about 10,000 real requests. At your volume that is ${span} of traffic.`
+    : `Again every ${c.every === 1 ? 'day' : c.every + ' days'}. The GPU is ${pct(R.gpu / R.total, 0)} of the cost of a turn; ${R.human > R.labels + R.judge ? 'the people checking it are' : 'the teacher’s tokens are'} ${pct(Math.max(R.human, R.labels + R.judge) / R.total)}.`;
+}
+
+// ── Verdict ──
+const RUNGS = { frontier: ['Prompt the frontier model', 'Changes the instructions. Ships today.'], cached: ['Cache the shared prefix', 'Same answers, cheaper prompt.'], rag: ['Retrieve facts for a mid-tier model', 'Changes what the model can see, overnight.'], distilled: ['Distill into weights you host', 'Changes form, unit cost and speed.'] };
+function drawVerdict() {
+  const { k, pick, be, fails, passing, lat } = M, c = S, cost = pick === 'both' ? M.both : pick ? k[pick] : null, li = [];
+  const head = { frontier: 'Stay on the frontier model', cached: 'Stay on the frontier model and cache the prefix', rag: 'Retrieve the facts and answer with a mid-tier model', distilled: `Distill into your own ${c.base}`, both: `Use two rungs: a distilled ${c.base} that reads retrieved facts` }[pick] || 'No rung passes every constraint';
+  const rival = passing.filter(s => s !== pick).sort((a, b) => k[a] - k[b])[0];
+  let text = pick === 'both' ? `${usd(cost)} a month. Retrieval alone misses 350 ms and tuned weights alone go stale, so tune the small model for form and speed and let retrieval supply the facts. Together they reach a first token in ${secs(lat.distilled.ttft + c.ragLat)}. With facts out of the weights, one retrain a month is enough.`
+    : pick === 'distilled' ? `${usd(cost)} a month${rival ? `, against ${usd(k[rival])} for ${nameOf(rival)}` : ', and the only rung that passes'}. ${M.pay === Infinity ? 'At this volume it never earns back its setup: you are paying for the constraint, not saving money.' : `Setup is earned back ${M.pay === 0 ? 'at once' : 'in ' + dur(M.pay)} compared with Frontier prompting.`}`
+    : pick ? `${usd(cost)} a month. ${rival ? `The next rung that passes, ${nameOf(rival)}, costs ${times(k[rival] / cost)} as much.` : 'It is the only rung that passes.'}`
+    : `${KEYS.map(s => `${nameOf(s)}: ${why(s)}.`).join(' ')} ${!c.traces && c.sla ? 'Only a small model you host can meet 350 ms, and it needs traces. Log and verify 10,000 requests first.' : 'Shorten the prompt, pick a smaller student, or relax the limit.'}`;
+  if (pick && cost > k[M.cheapest] * 1.001) li.push(`Your constraints cost ${usd(cost - k[M.cheapest])} a month. Without them, ${nameOf(M.cheapest)} would do at ${usd(k[M.cheapest])}.`);
+  if (c.api !== 'haiku') { const e = M.beHaiku; li.push(`${API.haiku.name} would bill ${usd(k.haiku)} for this traffic. If it passes your eval, distilling ${e.never ? 'never catches up at this utilization' : `needs ${short(e.V)} requests a month to catch up`}.`); }
+  li.push(`Even with free GPUs, setup, retraining and upkeep need ${short(be.F / be.c1)} requests a month at ${API[c.api].name} prices.`);
+  if (c.s < c.P + c.O) li.push(`Training cuts examples at ${n0(c.s)} tokens and yours are ${n0(c.P + c.O)}. Raise the sequence length in Engine A.`);
+  li.push('This page doesn’t measure quality. Hold any switch behind your own eval.');
+  $('verdict').innerHTML = `<h3>${head}</h3><p>${text}</p><ul>${li.map(x => `<li>${x}</li>`).join('')}</ul>`;
+  $('ladder').innerHTML = KEYS.map(s => `<li class="${s === pick || pick === 'both' && (s === 'rag' || s === 'distilled') ? 'pick' : ''}" style="--c:var(--${s})" tabindex="0" data-tip="c-${s}" data-lin="${LIN[s]} n3"><div><b>${RUNGS[s][0]}</b><small>${RUNGS[s][1]}</small></div><div><b>${usd(k[s])}</b><small>a month</small></div><div><b>${secs(lat[s].ttft)}</b><small>to first token</small></div><div>${s === pick ? `${mark(true)} cheapest that passes` : fails[s].length ? `${mark(false)} ${why(s)}${pick === 'both' && (s === 'rag' || s === 'distilled') ? ', alone' : ''}` : `${mark(true)} passes, at ${times(k[s] / cost)} the price`}</div></li>`).join('');
+
+  const $m = MODELS[c.base].gpus * c.gpu * 730, at = be.never ? null : costs(c, be.V);
+  $('solve').innerHTML = `<p>Frontier prompting costs ${sym('c₁', 'frontier')} per request and nothing else. The distilled model costs ${sym('F', 'distilled')} a month whatever you send (setup spread over ${c.amort} months, retraining, upkeep) plus ${sym('G', 'distilled')} for each of its ${sym('n', 'distilled')} replicas. Set the two equal on the first step of the staircase where they can meet.</p>` + (be.never
+    ? `<p class="f">${sym('c₁', 'frontier')} × replica capacity = ${usd(be.c1)} × ${short(be.cap)} = ${usd(be.c1 * be.cap)} ≤ ${sym('G', 'distilled')} = ${usd($m)}</p><p class="finding">${NEVER}.</p><p>Every replica you add costs more than the API calls it replaces, so volume can’t help. Raise the utilization ceiling, find a cheaper GPU, or pick a smaller student.</p>`
+    : `<p class="f">${sym('V*', 'distilled')} = (${sym('F', 'distilled')} + ${sym('n', 'distilled')} · ${sym('G', 'distilled')}) / ${sym('c₁', 'frontier')} = (${usd(be.F)} + ${be.n} × ${usd(be.G)}) / ${usd(be.c1)} = <b>${n0(be.V)} requests a month</b></p><p class="finding">At V* both cost ${usd(at.frontier)} a month${c.setup ? `, and setup takes exactly ${plural(c.amort, 'month')} to earn back` : ''}. ${M.pay === Infinity ? `At your ${short(c.V)} it is never paid back.` : M.pay === 0 ? `At your ${short(c.V)} you are ahead from day one.` : `At your ${short(c.V)}, payback comes in month ${M.pay < 2.5 ? `${M.pay.toFixed(2)}, or ${dur(M.pay)}` : M.pay.toFixed(1)}.`}</p>${be.V2 > be.V * 1.0001 ? `<p class="small">Adding a replica just past V* briefly tips the balance back. From ${short(be.V2)} requests the distilled model stays cheaper.</p>` : ''}`);
+  const rows = [['frontier', 'Frontier prompting', be], ['cached', 'Frontier + caching', M.beCached], ['rag', 'RAG + mid-tier', breakEven(c, 'rag')], ...(c.api === 'haiku' ? [] : [['haiku', API.haiku.name + ', if it passes', M.beHaiku]])];
+  $('rivals').innerHTML = `<thead><tr><th>Instead of</th><th class="n">Its bill</th><th class="n">V*</th><th class="n">Payback</th></tr></thead><tbody>${rows.map(([s, n, e]) => `<tr><td>${n}</td><td class="n">${usd(k[s])}</td><td class="n">${e.never ? 'never' : e.V < 1 ? 'any volume' : short(e.V)}</td><td class="n">${dur(payback(c, s))}</td></tr>`).join('')}</tbody>`;
+  drawPay();
+}
+
+let payGeo;
+function drawPay() {
+  const k = M.k, pb = M.pay, W = width.pay, H = 250, l = 52, r = 12, t = 14, b = 40, T = pb === Infinity || pb > 30 ? 24 : clamp(pb * 2.2, 1, 36);
+  const run = { frontier: m => k.frontier * m, cached: m => k.cached * m, distilled: m => S.setup + k.opex * m }, top = Math.max(...Object.values(run).map(f => f(T)), 1);
+  const x = m => l + m / T * (W - l - r), y = v => H - b - v / top * (H - t - b);
+  payGeo = { x, y, l, r, t, b, W, H, T, run };
+  let g = nice(top, 4).map(v => ln(l, y(v), W - r, y(v), 'var(--grid)') + tx(l - 7, y(v) + 4, usd(v), 'e m')).join('') + nice(T, 5).map(m => tx(x(m), H - b + 18, sig(m), x(m) > W - 20 ? 'e m' : 'c m')).join('') + tx((l + W - r) / 2, H - 4, 'months after launch', 'c m');
+  for (const s in run) g += line([[x(0), y(run[s](0))], [x(T), y(run[s](T))]], s, 2.5);
+  if (pb <= T) g += ln(x(pb), y(run.frontier(pb)), x(pb), H - b, 'var(--ink)', 1) + dot(x(pb), y(run.frontier(pb)), 7, 'var(--bg)', 'stroke="var(--distilled)" stroke-width="3"') + (z => x(pb) - 10 - textW(z) >= l ? tx(x(pb) - 8, y(run.frontier(pb)) - 13, z, 'e b') : tx(x(pb) + 11, y(run.frontier(pb)) + 20, z, 'b'))(pb === 0 ? 'ahead from day one' : `payback ${dur(pb)}`);
+  draw('pay', H, `Cumulative spend. ${pb === Infinity ? 'The distilled model never catches up at this volume.' : 'Payback in ' + dur(pb)}`, g + '<g id="paycross"></g>');
+  const items = [['frontier', 'Frontier prompting'], ['cached', 'Frontier + caching'], ['distilled', nameOf('distilled')]].map(([s, n]) => `<span style="white-space:nowrap">${key(s).replace('<svg', '<svg class="inline"')} ${n}</span>`).join(' &nbsp; ');
+  $('pay').insertAdjacentHTML('beforeend', `<p class="small" style="margin-top:4px">${items}</p>`);
+  $('payhead').textContent = pb === Infinity ? `At ${short(S.V)} requests the gap to Frontier grows every month.` : pb === 0 ? 'With no setup cost there is nothing to pay back.' : `Setup of ${usd(S.setup)} is earned back in ${dur(pb)}.`;
+}
+
+// ── The spine: the whole mechanism at a glance ──
+function drawSpine() {
+  const W = width.spine, wide = W >= 900, gap = wide ? 92 : 36, nw = wide ? (W - 3 * gap) / 4 : W, nh = wide ? 168 : 116, p = 15, v = M.v, c = S, be = M.be;
+  const half = wide ? p : nw * 0.5, inner = wide ? nw - 2 * p : nw * 0.5 - p, at = i => wide ? [i * (nw + gap), 0] : [0, i * (nh + gap)];
+  const yes = (on, a, b) => on ? '✓ ' + a : '– ' + b, rows = [yes(c.daily, 'facts change daily', 'facts are stable'), yes(c.sla, 'first token in 350 ms', 'no latency limit'), c.traces ? '✓ 10k verified traces' : '✗ no verified traces'];
+  const D = axisMax(v.total / 1e9), px = inner / D / 1e9, by = wide ? 92 : 30;
+  const mini = (() => { const x0 = half, y0 = wide ? 34 : 14, w = inner, h = wide ? 100 : 84, all = KEYS.flatMap(s => M.cv[s].map(q => Math.log10(q[1]))), lo = Math.min(...all), hi = Math.max(...all), X1 = V => x0 + Math.log10(V / VMIN) / Math.log10(VMAX / VMIN) * w, Y1 = y => y0 + h - (Math.log10(y) - lo) / (hi - lo) * h;
+    return KEYS.map(s => line(M.cv[s].map(([V, y]) => [X1(V), Y1(y)]), s, 2, `opacity="${M.fails[s].length ? 0.4 : 1}"`)).join('') + ln(X1(c.V), y0 - 3, X1(c.V), y0 + h, 'var(--ink)', 1.5) + KEYS.map(s => dot(X1(c.V), Y1(M.k[s]), 3.5, `var(--${s})`)).join('') + (!be.never && be.V > VMIN && be.V < VMAX ? dot(X1(be.V), Y1(be.c1 * be.V), 5, 'var(--panel)', 'stroke="var(--distilled)" stroke-width="2.5"') : ''); })();
+  const bill = M.pick === 'both' ? M.both : M.pick ? M.k[M.pick] : null, two = M.pick === 'both', vstar = two ? `first token in ${secs(M.lat.distilled.ttft + c.ragLat)}` : be.never ? 'never breaks even' : `V* = ${short(be.V)} requests`, pb = two ? 'facts retrieved, not tuned in' : M.pay === Infinity ? 'setup never paid back' : M.pay === 0 ? 'nothing to pay back' : `paid back in ${dur(M.pay)}`;
+  const fit = fits(v.total), nodes = [
+    ['1. Workload', 's1', tx(p, 56, `${short(c.V)} a month`, 'xl') + tx(p, 79, `${n0(c.P)} tokens in, ${n0(c.O)} out`) + rows.map((t, i) => tx(wide ? p : half, (wide ? 107 : 40) + i * 20, t, t[0] === '–' ? 'm' : '')).join('')],
+    ['2. Adapter and VRAM', 's2', tx(p, 56, gb(v.total), 'xl') + tx(p, 79, `${c.base}, ${{ full: 'full fine-tune', lora: 'LoRA', qlora: 'QLoRA' }[c.method]}${c.method === 'full' ? '' : ', r = ' + c.r}`) + stack(v, c, half, by, 15, px) + CARDS.filter(([, g], i) => g < D && (D < 320 || i === 2)).map(([, g]) => ln(half + g * px * 1e9, by - 4, half + g * px * 1e9, by + 20, 'var(--ink)', 1.5) + tx(half + g * px * 1e9, by + 34, String(g), 'c m')).join('') + tx(wide ? p : half, wide ? 152 : 92, fit)],
+    ['3. Four strategies', 's3', mini + (wide ? tx(p, 155, `cheapest: ${nameOf(M.cheapest)}`) : tx(p, 56, 'cheapest:') + tx(p, 76, nameOf(M.cheapest), 'b'))],
+    ['4. Verdict', 's4', tx(p, 54, nameOf(M.pick), 'b', 'style="font-size:17px"') + (bill ? tx(p, 78, `${usd(bill)} a month`) : tx(p, 78, 'see what fails')) + tx(wide ? p : half, wide ? 113 : 46, vstar) + tx(wide ? p : half, wide ? 134 : 68, pb)],
+  ];
+  const lin = ['', 'n1 e0', 'n1 n2 e0 e1 e9', 'n1 n2 n3 e0 e1 e2 e9'], words = [['tokens per', 'example'], ['model size,', 'retrain bill'], ['cost, speed,', 'freshness']];
+  let g = nodes.map(([t, id, body], i) => { const [x, y] = at(i); return `<a href="#${id}" class="node" data-node="n${i + 1}" data-lin="${lin[i]}" data-tip="n${i + 1}" transform="translate(${x.toFixed(1)} ${y})" aria-label="${t}"><rect class="box" width="${nw.toFixed(1)}" height="${nh}" rx="9"/>${tx(p, 26, t, 'b', 'style="font-size:14.5px"')}${body}</a>`; }).join('');
+  for (let i = 0; i < 3; i++) { const [x, y] = at(i), a = words[i];
+    g += wide ? `<g class="edge" data-node="e${i}"><path d="M${x + nw + 4} ${nh / 2}H${x + nw + gap - 9}"/><polygon points="${x + nw + gap - 3},${nh / 2} ${x + nw + gap - 12},${nh / 2 - 5} ${x + nw + gap - 12},${nh / 2 + 5}"/>${tx(x + nw + gap / 2, nh / 2 - 27, a[0], 'c m')}${tx(x + nw + gap / 2, nh / 2 - 11, a[1], 'c m')}</g>`
+      : `<g class="edge" data-node="e${i}"><path d="M${p + 10} ${y + nh + 4}v${gap - 13}"/><polygon points="${p + 10},${y + nh + gap - 3} ${p + 5},${y + nh + gap - 12} ${p + 15},${y + nh + gap - 12}"/>${tx(p + 24, y + nh + gap / 2 + 5, a.join(' '), 'm')}</g>`; }
+  if (wide) { const a = nw / 2, b = 2 * (nw + gap) + nw / 2; g += `<g class="edge" data-node="e9"><path d="M${a} ${nh + 4}v18H${b}V${nh + 12}"/><polygon points="${b},${nh + 3} ${b - 5},${nh + 12} ${b + 5},${nh + 12}"/>${rc((a + b) / 2 - 122, nh + 12, 244, 20, 'var(--bg)')}${tx((a + b) / 2, nh + 26, 'traffic, token counts and constraints', 'c m')}</g>`; }
+  draw('spine', wide ? nh + 34 : 4 * nh + 3 * gap, 'The four stages and how they feed each other', g, 'group');
+}
+
+// ── Tooltips ──
+const tipHtml = (title, val, f, note) => `<b>${title}</b>${val ? `<div class="val">${val}</div>` : ''}${f ? f.map(x => `<div class="f">${x}</div>`).join('') : ''}${note ? `<p>${note}</p>` : ''}`;
+function tipFor(id) {
+  const [kind, k] = [id[0], id.slice(2)], c = S;
+  if (kind === 'v') { const [a, b, n] = vramRows()[k]; return tipHtml(SEG.find(s => s[0] === k)[1], gb(M.v[k]), [a, '= ' + b + ' bytes'], n); }
+  if (kind === 'c') { const [a, b] = formula(k, S.V, M.k); return tipHtml(nameOf(k), usd(M.k[k]) + ' a month', [a, '= ' + b], k === 'distilled' ? `${plural(M.k.h.gpus, 'GPU')}, ${pct(M.k.h.busy, M.k.h.busy < 0.1 ? 1 : 0)} busy on average.` : `${usd(M.k.u[k])} per request${k === 'cached' ? `, ${pct(M.k.u.h, 1)} cache hits` : ''}.`); }
+  if (kind === 'l') { const a = API[k === 'rag' ? c.mid : c.api], L = M.lat[k], gen = secs(L.total - L.ttft), sv = M.k.h.sv;
+    return k === 'distilled' ? tipHtml(nameOf(k), secs(L.ttft) + ' to first token', [`prefill ${secs(sv.pre)} + one decode step and overhead`, `then ${n0(c.O)} tokens × ${(M.lat.load.step * 1000).toFixed(1)} ms = ${gen}`], `Modeled, at ${sig(c.V / MONTH / M.k.h.replicas, 2)} requests a second on each replica.`)
+      : tipHtml(nameOf(k), secs(L.ttft) + ' to first token', [`then ${n0(c.O)} tokens ÷ ${a.tps} per second = ${gen}`], `${a.name}, measured median at low effort: ${a.ttft[0]} s with a 1,000-token prompt, ${a.ttft[1]} s with 10,000.${k === 'cached' ? ` Read off at ${n0(c.P - (M.k.u.cacheable ? M.k.u.h * M.k.u.pre : 0))} uncached tokens.` : k === 'rag' ? ` Includes ${secs(c.ragLat)} of retrieval.` : ''}`); }
+  if (kind === 'k') return { base: tipHtml('Untuned Mistral 7B', '48.1%', null, 'Multiple-choice questions on events after its cutoff.'), rag: tipHtml('Same model with retrieval', '87.5%', null, `The index is rebuilt every night${c.daily ? `, for ${usd(M.k.reindex)} a month` : ''}. The weights never change.`), tuned: tipHtml('Same model fine-tuned on the articles', pct(OVADIA.tuned, 1) + ' at best', c.daily ? [`0.481 + (0.588 − 0.481) × ${(1 - c.churn).toFixed(2)}<sup>days since retrain</sup>`] : null, c.daily ? `Average over a ${plural(c.every, 'day')} cycle: ${pct(knowsAvg(c), 1)}.` : 'No decay while facts are stable.') }[k];
+  if (kind === 'm') { const [i, o] = linears(MODELS[c.base])[view]; return { W: tipHtml('W', short(i * o) + ' numbers', [`${n0(o)} × ${n0(i)}`], c.method === 'full' ? 'Every one gets a gradient.' : 'Frozen. Gradients pass through it but never change it.'), B: tipHtml('B', n0(o * c.r) + ' numbers', [`${n0(o)} × ${c.r}`], 'Starts at zero, so training starts from the unchanged model.'), A: tipHtml('A', n0(i * c.r) + ' numbers', [`${c.r} × ${n0(i)}`], 'Starts random. Squeezes the input down to r numbers.') }[k]; }
+  if (kind === 'n') return tipHtml({ 1: 'Workload', 2: 'Engine A', 3: 'Engine B', 4: 'Verdict' }[id[1]], '', null, { 1: 'The inputs everything else is computed from. Click to jump to the controls.', 2: `${short(M.v.trainable)} trainable parameters. Hatched is frozen, color is what training adds. Marks at 24, 48 and 80 GB.`, 3: 'Monthly cost against volume, both on log scales. The black line is you, the ring is break-even.', 4: 'The cheapest strategy that passes every constraint you switched on.' }[id[1]]);
+}
+const tip = $('tip');
+function showTip(html, x, y) {
+  tip.innerHTML = html; tip.hidden = false;
+  const { offsetWidth: w, offsetHeight: h } = tip;
+  tip.style.left = clamp(x + 16 + w > innerWidth ? x - w - 14 : x + 16, 8, Math.max(8, innerWidth - w - 8)) + 'px';
+  tip.style.top = clamp(y + 18 + h > innerHeight ? y - h - 14 : y + 18, 8, Math.max(8, innerHeight - h - 8)) + 'px';
+}
+const hideTip = () => { tip.hidden = true; for (const id of ['cross', 'paycross']) if ($(id)) $(id).innerHTML = ''; };
+function light(names) {
+  document.querySelectorAll('.lit').forEach(n => n.classList.remove('lit'));
+  for (const k of names) document.querySelectorAll(`[data-ctl="${k}"],[data-node="${k}"]`).forEach(n => n.classList.add('lit'));
+}
+function inspect(target, x, y) {
+  const el = target.closest?.('[data-tip],[data-lin]');
+  if (!el) { if (!target.closest?.('#tco,#pay')) { hideTip(); light([]); } return; }
+  light((target.closest('[data-lin]')?.dataset.lin || '').split(' ').filter(Boolean));
+  const t = target.closest('[data-tip]');
+  t ? showTip(tipFor(t.dataset.tip), x, y) : hideTip();
+}
+document.addEventListener('pointermove', e => inspect(e.target, e.clientX, e.clientY));
+document.addEventListener('pointerdown', e => inspect(e.target, e.clientX, e.clientY));
+document.addEventListener('focusin', e => { if (e.target.matches?.('[data-tip]')) { const r = e.target.getBoundingClientRect(); inspect(e.target, r.left + 20, r.bottom - 10); } });
+document.addEventListener('focusout', () => { hideTip(); light([]); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideTip(); light([]); } });
+addEventListener('scroll', hideTip, { passive: true });
+
+// Cost chart: crosshair on hover, drag to set your volume
+let drag = null;
+const atTco = e => { const b = $('tco').getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+function hoverTco(e) {
+  const [x, y] = atTco(e), q = tcoGeo;
+  if (x < q.l || x > q.W - q.r || y < 0 || y > q.H) { hideTip(); light([]); return; }
+  const V = +q.ax.v(x).toPrecision(3), k = costs(S, V), near = KEYS.reduce((a, b) => Math.abs(q.Y(k[b]) - y) < Math.abs(q.Y(k[a]) - y) ? b : a), [f, sub] = formula(near, V, k), cx = q.ax.x(V);
+  $('cross').innerHTML = ln(cx, q.t, cx, q.H - q.b, 'var(--axis)', 1) + KEYS.map(s => dot(cx, q.Y(k[s]), s === near ? 6 : 4, `var(--${s})`, 'stroke="var(--bg)" stroke-width="2"')).join('');
+  light(LIN[near].split(' '));
+  showTip(`<b>${short(V)} requests a month</b><table>${[...KEYS].sort((a, b) => k[b] - k[a]).map(s => `<tr><td>${key(s)}</td><td>${s === near ? `<b>${nameOf(s)}</b>` : nameOf(s)}</td><td class="n">${usd(k[s])}</td></tr>`).join('')}</table><div class="f">${f}</div><div class="f">= ${sub}</div><p>${near === 'distilled' ? `${plural(k.h.gpus, 'GPU')}, ${pct(k.h.busy, k.h.busy < 0.1 ? 1 : 0)} busy` : `${usd(k.u[near])} per request`}</p>`, e.clientX, e.clientY);
+}
+const setV = e => { const V = tcoGeo.ax.v(atTco(e)[0]); S.V = SLIDERS.V.stops.reduce((a, b) => Math.abs(Math.log(b / V)) < Math.abs(Math.log(a / V)) ? b : a); changed(); };
+$('tco').addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; $('tco').setPointerCapture(e.pointerId); });
+$('tco').addEventListener('pointermove', e => { if (drag && Math.abs(e.clientX - drag[0]) > Math.abs(e.clientY - drag[1])) setV(e); hoverTco(e); });
+$('tco').addEventListener('click', e => { setV(e); hoverTco(e); });
+for (const t of ['pointerup', 'pointercancel']) $('tco').addEventListener(t, () => { drag = null; });
+$('pay').addEventListener('pointermove', e => {
+  const b = $('pay').getBoundingClientRect(), q = payGeo, x = e.clientX - b.left, y = e.clientY - b.top;
+  if (x < q.l || x > q.W - q.r || y > q.H) return hideTip();
+  const m = (x - q.l) / (q.W - q.l - q.r) * q.T;
+  $('paycross').innerHTML = ln(x, q.t, x, q.H - q.b, 'var(--axis)', 1) + Object.keys(q.run).map(s => dot(x, q.y(q.run[s](m)), 5, `var(--${s})`, 'stroke="var(--bg)" stroke-width="2"')).join('');
+  light(['V', 'P', 'O', 'setup', 'gpu']);
+  showTip(`<b>After ${sig(m, 2)} months</b><table>${Object.keys(q.run).map(s => `<tr><td>${key(s)}</td><td>${nameOf(s)}</td><td class="n">${usd(q.run[s](m))}</td></tr>`).join('')}</table><div class="f">setup + months × running cost = ${usd(S.setup)} + ${sig(m, 2)} × ${usd(M.k.opex)}</div>`, e.clientX, e.clientY);
+});
+for (const id of ['tco', 'pay']) $(id).addEventListener('pointerleave', () => { if (!drag) { hideTip(); light([]); } });
+
+// ── Render and events ──
+function render() {
+  const c = S;
+  for (const id of FIGS) width[id] = $(id).clientWidth;
+  M = { v: vram(c), lo: lora(MODELS[c.base], c.r, c.targets), ...verdict(c), be: breakEven(c), beCached: breakEven(c, 'cached'), beHaiku: breakEven(c, 'haiku'), pay: payback(c), cv: curves(c) };
+  $('derived').innerHTML = `That averages ${sig(c.V / MONTH, 2)} requests a second. Each costs ${usd(M.k.u.frontier)} on ${API[c.api].name}.`;
+  drawSpine(); drawAdapter(); drawVram(); drawTco(); drawLatency(); drawFresh(); drawWheel(); drawVerdict();
+  const sv = M.k.h.sv;
+  $('servenow').innerHTML = `With your numbers: prefill ${secs(sv.pre)}, step ${(1000 * (sv.a + sv.b * sv.batch)).toFixed(1)} ms at a batch of ${sv.batch}, ${sig(sv.sec, 3)} replica-seconds per request, ${n0(c.O / sv.sec)} output tokens a second at peak.`;
+  $('now').innerHTML = `${M.pick ? `<b>${nameOf(M.pick)}</b>, ${usd(M.pick === 'both' ? M.both : M.k[M.pick])} a month` : '<b>Nothing passes</b>'}${M.pick === 'both' ? '' : `<span>. ${M.be.never ? 'Never breaks even' : `Break-even at ${short(M.be.V)}`}.</span>`}`;
+}
+function sync() {
+  for (const k in SLIDERS) { const { stops, fmt } = SLIDERS[k], i = stops.reduce((a, v, j) => Math.abs(v - S[k]) < Math.abs(stops[a] - S[k]) ? j : a, 0), el = $('c-' + k); el.value = i; el.setAttribute('aria-valuetext', fmt(S[k])); $('o-' + k).textContent = fmt(S[k]); }
+  for (const k in RADIOS) document.querySelectorAll(`input[name=${k}]`).forEach(i => { i.checked = i.value === String(S[k]); });
+  for (const k in SWITCHES) $('c-' + k).checked = S[k];
+  $('c-r').disabled = document.querySelector('fieldset[data-ctl=targets]').disabled = S.method === 'full';
+  for (const k of ['api', 'mid']) $('c-' + k).value = S[k];
+  for (const k in KNOBS) $('k-' + k).value = +(S[k] * KNOBS[k][2]).toPrecision(6);
+}
+function changed() { sync(); render(); coach(); }
+document.addEventListener('input', e => {
+  const t = e.target, k = t.dataset.k;
+  if (t.type === 'range') S[k] = SLIDERS[k].stops[+t.value];
+  else if (t.type === 'radio') S[t.name] = t.name === 'gc' ? t.value === 'true' : t.value;
+  else if (t.type === 'checkbox') { S[k] = t.checked; if (k === 'daily') S.every = t.checked ? 1 : 30; }
+  else if (t.tagName === 'SELECT') S[k] = t.value;
+  else if (t.dataset.knob || t.dataset.api) return;                 // numbers apply on change, once typing is finished
+  else return;
+  changed();
+});
+document.addEventListener('change', e => {
+  const t = e.target, x = parseFloat(t.value);
+  if (t.dataset.knob) { const k = t.dataset.knob, [, , scale, lo, hi] = KNOBS[k]; if (Number.isFinite(x)) S[k] = (['floor', 'epochs', 'amort'].includes(k) ? Math.round(clamp(x, lo, hi)) : clamp(x, lo, hi)) / scale; changed(); }
+  if (t.dataset.api) { const [a, f] = t.dataset.api.split('.'); if (Number.isFinite(x)) API[a][f] = clamp(x, 0.001, 1000); t.value = API[a][f]; changed(); }
+});
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.scen) load(+t.dataset.scen, 0, true);
+  else if (t.dataset.step) { load(active.i, +t.dataset.step); document.querySelector(`.coach:not([hidden]) [data-step="${t.dataset.step}"]`).focus({ preventScroll: true }); }
+  else if (t.dataset.view) { view = t.dataset.view; render(); document.querySelector(`[data-view=${view}]`).focus(); }
+  else if (t.id === 'theme') document.documentElement.dataset.theme = getComputedStyle(document.body).backgroundColor === 'rgb(25, 25, 25)' ? 'light' : 'dark';
+  else if (t.id === 'reset') { Object.assign(S, ASSUME); for (const a in BOOK) Object.assign(API[a], BOOK[a]); book(); changed(); }
+});
+
+// ── Build once ──
+const BOOK = JSON.parse(JSON.stringify(API));
+const book = () => { $('book').innerHTML = `<thead><tr><th>$ per million tokens</th><th>Input</th><th>Cache write</th><th>Cache read</th><th>Output</th></tr></thead><tbody>${Object.entries(API).map(([k, a]) => `<tr><td style="white-space:nowrap">${a.name}</td>${['in', 'write', 'read', 'out'].map(f => `<td><input type="number" min="0.001" step="any" data-api="${k}.${f}" value="${a[f]}" aria-label="${a.name} ${f}"></td>`).join('')}</tr>`).join('')}</tbody>`; };
+$('scen').innerHTML = SCEN.map((s, i) => `<li><button type="button" data-scen="${i}">${i + 1}. ${s.name}</button></li>`).join('');
+$('ctl-load').innerHTML = ['V', 'P', 'O', 'setup', 'gpu', 'util'].map(slider).join('');
+$('ctl-limits').innerHTML = Object.keys(SWITCHES).map(onoff).join('');
+$('ctl-adapter').innerHTML = slider('r') + radio('targets') + radio('base') + '<div class="fig" id="mini"></div>';
+$('ctl-memory').innerHTML = radio('method') + radio('opt') + radio('gc') + slider('s') + slider('b');
+$('ctl-api').innerHTML = chooser('api', 'Frontier model') + chooser('mid', 'Mid-tier model behind RAG');
+$('ctl-fresh').innerHTML = slider('every');
+$('assumebox').innerHTML = `<p>Prices were read on 10 December 2026. Anything marked “estimate” has no source behind it, so put in your own.</p><div class="scroll"><table id="book"></table></div><div class="assume">${Object.entries(KNOBS).map(([k, [t, n, , lo, hi]]) => `<label for="k-${k}"><span>${t}${n ? `<small>${n}</small>` : ''}</span><input type="number" id="k-${k}" data-knob="${k}" min="${lo}" max="${hi}" step="any"></label>`).join('')}</div><button type="button" class="btn" id="reset">Put the defaults back</button>`;
+book();
+
+const errs = benchErrors(), T = selftest(), R0 = retrain({ ...DEFAULT, ...ASSUME }), share0 = R0.gpu / R0.total;
+const worst = Math.max(...Object.keys(MODELS).map(b => Math.abs(vram({ ...DEFAULT, base: b }).weights / FILES[b][1] - 1)));
+$('checks').innerHTML = `<ul>
+  <li><b>Base weights.</b> Parameters × 2 bytes equals the published checkpoint size of all four models to the byte. The NF4 sizes are within ${pct(worst, 3)} of real 4-bit checkpoints.</li>
+  <li><b>Trainable parameters.</b> Identical to what PEFT 0.22 reports for every model and module set.</li>
+  <li><b>Activations.</b> The bytes per layer equal what PyTorch’s autograd holds for Hugging Face’s Llama layer with PEFT adapters, to the byte. The peak is within 1% of a whole training step traced operation by operation at the 8B and 14B shapes.</li>
+  <li><b>Memory on real cards.</b> Unsloth published how long a sequence stock Hugging Face QLoRA can take before it runs out of memory <a href="#src-unsloth">[20]</a>. On ${LONGEST.length} card and model pairs it got ${pct(Math.min(...reached()))} to ${pct(Math.max(...reached()))} of the length this accounting predicts for PEFT’s defaults. Leave that margin.</li>
+  <li><b>Serving speed.</b> Four constants were fitted to NVIDIA’s NIM numbers for the 8B model. On ${BENCH.length} results it never saw, the median error is ${pct(median(errs.map(Math.abs)), 0)} and the worst ${pct(Math.max(...errs.map(Math.abs)), 0)}. It is too optimistic for very short prompts at very high concurrency.</li>
+  <li><b>Training speed.</b> Assumes 35% of BF16 peak; NVIDIA’s NeMo reaches 35 to 40% of FP8 peak. It hardly matters: at the default settings the training GPU is ${pct(share0)} of what a retrain costs.</li></ul>`;
+$('bench').innerHTML = `<thead><tr><th>Model, FP8</th><th>Source</th><th class="n">Prompt / output</th><th class="n">Published tok/s</th><th class="n">This page</th><th class="n">Error</th></tr></thead><tbody>${BENCH.map(([b, s, P, O, pub], i) => `<tr><td>${b} on ${MODELS[b].gpus} × H100</td><td>${s}</td><td class="n">${n0(P)} / ${n0(O)}</td><td class="n">${n0(pub)}</td><td class="n">${n0(peakTokens(MODELS[b], P, O))}</td><td class="n">${(errs[i] > 0 ? '+' : '−') + pct(Math.abs(errs[i]))}</td></tr>`).join('')}</tbody>`;
+$('selftest').textContent = T.bad.length ? 'Self-test failed: ' + T.bad.join('; ') : `Self-test passed: ${n0(T.n)} checks ran when this page loaded. See the console.`;
+
+load(0);
+let lastW = 0;
+new ResizeObserver(() => { const w = $('spine').clientWidth; if (w !== lastW) { lastW = w; render(); } }).observe($('spine'));
+</script>
+</body>
+</html>

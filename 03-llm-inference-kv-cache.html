@@ -1,0 +1,1111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM inference physics: prefill, decode and the KV cache</title>
+<meta name="description" content="A live roofline, GPU memory, prefix-cache and cost model for serving Llama 3.1 and Qwen 2.5 on one GPU.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 14 8 6h7' fill='none' stroke='%23009a80' stroke-width='2.4'/%3E%3Ccircle cx='4.5' cy='10' r='2.6' fill='%232370cd'/%3E%3C/svg%3E">
+<style>
+:root{
+  color-scheme:light dark;
+  --page:light-dark(#e9eeec,#0e1413); --face:light-dark(#fcfdfc,#161e1d); --well:light-dark(#f0f5f3,#1d2725);
+  --line:light-dark(#cdd7d3,#313d3a); --grid:light-dark(rgb(84 125 112/.25),rgb(150 190 180/.17)); --grid2:light-dark(rgb(84 125 112/.12),rgb(150 190 180/.075));
+  --ink:light-dark(#17211f,#e4ebe8); --ink2:light-dark(#4c5b57,#a9b8b3); --ink3:light-dark(#5f6c68,#8a9a95);
+  --kv:light-dark(#009a80,#00a888); --pre:light-dark(#dd6a12,#e76624); --dec:light-dark(#2370cd,#338ced);
+  --wt:light-dark(#4a5a61,#b4c2c7); --rs:light-dark(#c3ceca,#43524f); --red:light-dark(#c9302c,#ff7168);
+  --link:light-dark(#0b6f5e,#3fd0b4);
+  --cond:"DIN Alternate","Bahnschrift","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--ink);font:15.5px/1.55 "Segoe UI",system-ui,sans-serif}
+h1,h2,h3,p,ul,ol,fieldset{margin:0;padding:0}
+h1,h2,h3,legend,summary,button,select,input,output,svg text,.num{font-family:var(--cond)}
+svg{display:block}
+svg text{fill:var(--ink2);font-size:12.5px}
+a{color:var(--link);text-underline-offset:2px}
+:focus-visible{outline:2px solid var(--dec);outline-offset:2px}
+.wrap{max-width:1500px;margin:0 auto;padding:0 clamp(12px,2vw,28px)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* header and scenarios */
+.top{display:flex;gap:24px;justify-content:space-between;align-items:flex-start;padding-top:14px;padding-bottom:11px}
+h1{font-size:29px;line-height:1.1;font-weight:600}
+.promise{font-size:16px;line-height:1.4;margin-top:3px;text-wrap:pretty}
+.truth{font-size:13.5px;line-height:1.4;color:var(--ink2);margin-top:1px}
+.btn{font-size:14.5px;line-height:1.2;color:var(--ink);background:var(--face);border:1px solid var(--ink3);border-radius:4px;padding:8px 13px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--ink);background:var(--well)}
+.chips{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none}
+.chip{width:100%;height:100%;text-align:left;color:var(--ink);background:var(--face);border:1px solid var(--line);border-radius:4px;padding:6px 11px 7px;cursor:pointer;display:grid;grid-template-columns:auto 1fr;align-content:start;column-gap:8px}
+.chip:hover{border-color:var(--ink3)}
+.chip i{font-style:normal;font-size:19px;line-height:1.15;grid-row:span 2;color:var(--ink3)}
+.chip b{font-size:14.5px;font-weight:600;line-height:1.35}
+.chip span{font-size:13px;color:var(--ink2);line-height:1.3}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--face)}
+.chip[aria-pressed=true] :is(i,span){color:inherit;opacity:.78}
+.scene{display:flex;gap:20px;align-items:center;justify-content:space-between;min-height:62px;padding:7px 0}
+.scene p{max-width:104ch;line-height:1.48;text-wrap:pretty}
+
+/* the instrument */
+.inst{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 300px;background:var(--face);border:1px solid var(--line);border-radius:6px}
+.spine{position:relative;border-right:1px solid var(--line);min-width:0}
+.stage{position:relative;padding:11px 18px 12px;min-width:0}
+.row{display:grid;grid-template-columns:minmax(212px,232px) minmax(0,1fr) minmax(252px,284px);border-top:1px solid var(--line)}
+.row .stage+.stage{border-left:1px solid var(--line)}
+.row .stage+.stage::before{content:"";position:absolute;left:-6px;top:20px;width:9px;height:9px;background:var(--face);border:1px solid var(--line);border-width:1px 1px 0 0;transform:rotate(45deg)}
+.top1{display:flex;gap:6px 26px;justify-content:space-between;flex-wrap:wrap}
+.top1>div:first-child{flex:1 1 300px}
+#k1{display:grid;grid-template-columns:200px 220px;gap:20px;align-items:end}
+h2{font-size:18px;font-weight:600;line-height:1.3}
+.hint{font-size:13.5px;color:var(--ink2);line-height:1.4}
+.inst svg{width:100%}
+.inst svg.sw{width:13px;height:13px;flex:none}
+
+.tape{position:relative;padding-top:31px;margin-top:8px;touch-action:pan-y;cursor:pointer;user-select:none;-webkit-user-select:none}
+#svgP{height:61px;overflow:visible}
+#stamp{position:absolute;top:0;left:0;transform:translateX(-50%);font-size:13.5px;line-height:1;padding:5px 8px;border-radius:3px;border:0;background:var(--ink);color:var(--face);cursor:ew-resize;white-space:nowrap;touch-action:none}
+#stamp::after{content:"";position:absolute;inset:-5px}
+.keys{display:flex;flex-wrap:wrap;gap:3px 22px;list-style:none;font-size:14px;margin-top:3px;padding-right:140px}
+.keys li{display:flex;align-items:center;gap:7px;color:var(--ink2);border-radius:2px}
+.keys b{font:600 16px var(--cond);color:var(--ink);font-variant-numeric:tabular-nums}
+
+.fit{font:600 14.5px/1.3 var(--cond);min-height:38px;margin-top:2px;display:flex;gap:7px;align-items:flex-start}
+.fit svg{width:15px;height:15px;flex:none;margin-top:2px}
+.fit.bad{color:var(--red)}
+#svgV,#svgR{height:306px;overflow:visible}
+#svgV text.v{fill:var(--ink);font-size:14.5px;font-weight:600}
+#svgV .red text,#svgV text.red{fill:var(--red)}
+.halo{paint-order:stroke;stroke:var(--face);stroke-width:4px;stroke-linejoin:round}
+[data-k]{transition:opacity .12s}
+.tracing [data-k]:not(.lit){opacity:.22}
+#wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+
+.metric{padding:4px 0 3px;border-radius:2px}
+.metric+.metric{border-top:1px solid var(--grid2)}
+.metric div:first-child{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13.5px;line-height:1.2}
+.metric b{font:600 19.5px/1.1 var(--cond);font-variant-numeric:tabular-nums;white-space:nowrap}
+.metric p{font-size:12.5px;color:var(--ink2);line-height:1.25}
+.scale{position:relative;height:25px;margin:2px 9px 0}
+.scale svg{position:absolute;inset:0;height:100%;overflow:visible}
+.scale text{font-size:10.5px;fill:var(--ink3)}
+.ptr,.gho,.gap{position:absolute;top:0;height:13px}
+.ptr::before{content:"";position:absolute;left:-1px;width:2px;height:13px;background:var(--c)}
+.ptr::after{content:"";position:absolute;left:-6px;top:-3px;border:6px solid transparent;border-top:8px solid var(--c);border-bottom:0}
+.gho::before{content:"";position:absolute;left:-4px;top:-2px;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--ink3);background:var(--face)}
+.gap{top:1px;height:3px;background:var(--c);opacity:.35}
+.oom .metric :is(b,.ptr,.gap){opacity:.45}
+
+.knobs{display:grid;gap:4px 18px;margin-top:8px}
+.knobs.two{grid-template-columns:1fr 1fr}
+
+/* sliders drawn as slide-rule cursors */
+.sl{display:grid;grid-template-columns:1fr auto;align-items:baseline;align-content:start;column-gap:10px;font-size:13.5px;line-height:1.35}
+.sl output,.sl .numin{font:600 15px var(--cond);white-space:nowrap;font-variant-numeric:tabular-nums;text-align:right}
+.sl .numin{width:92px;color:var(--ink);background:var(--well);border:1px solid var(--line);border-radius:3px;padding:1px 7px}
+.sl input[type=range]{grid-column:1/-1}
+.ticks{grid-column:1/-1;height:16px;margin:-8px 9px 0;width:calc(100% - 18px)!important;overflow:visible;pointer-events:none}
+.ticks text{font-size:10.5px;fill:var(--ink3)}
+.ticks line,.scale line{stroke:var(--ink3);stroke-width:1;stroke-opacity:.6} /* not opacity: 377 blended layers halve the frame rate */
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:25px;margin:0;background:none;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:var(--ink3)}
+input[type=range]::-moz-range-track{height:2px;background:var(--ink3)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:22px;margin-top:-10px;border:1.5px solid var(--ink);border-radius:3px;background:linear-gradient(90deg,transparent 44%,var(--ink) 44% 56%,transparent 56%),color-mix(in srgb,var(--face) 78%,transparent)}
+input[type=range]::-moz-range-thumb{box-sizing:border-box;width:18px;height:22px;border:1.5px solid var(--ink);border-radius:3px;background:linear-gradient(90deg,transparent 44%,var(--ink) 44% 56%,transparent 56%),color-mix(in srgb,var(--face) 78%,transparent)}
+
+/* control rail */
+.rail{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:11px 18px 13px;display:grid;gap:9px;scrollbar-width:thin}
+.picks{display:grid;grid-template-columns:1fr 1fr;gap:0 8px;font-size:13.5px;line-height:1.35}
+.picks select,.res select{width:100%;font-size:14px;font-weight:600;color:var(--ink);background:var(--well);border:1px solid var(--line);border-radius:3px;padding:4px 3px;min-width:0}
+.picks p{grid-column:1/-1;font-size:12.5px;line-height:1.35;color:var(--ink2)}
+.picks select+p,.picks div+p{margin-top:4px}
+fieldset{border:0;min-width:0}
+legend{font-size:13.5px;line-height:1.35;padding:0;margin-bottom:2px}
+.set{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.set label{position:relative;padding:3px 8px 4px;cursor:pointer;line-height:1.25}
+.set label+label{border-left:1px solid var(--line)}
+.set label:hover{background:var(--well)}
+.set label:has(:checked){background:var(--ink);color:var(--face)}
+.set label:has(:focus-visible){outline:2px solid var(--dec);outline-offset:-4px}
+.set input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.set b{display:block;font:600 14px/1.25 var(--cond)}
+.set span{font:12.5px/1.3 var(--cond);opacity:.82;font-variant-numeric:tabular-nums}
+.res{font-size:12.5px;color:var(--ink2);margin-top:4px;display:flex;align-items:center;gap:6px}
+.res select{width:auto;font-size:13px;padding:1px 2px}
+
+/* formula strip */
+.strip{position:sticky;bottom:0;z-index:3;display:grid;grid-template-columns:214px minmax(0,1fr);gap:18px;align-items:center;background:var(--well);border-top:1px solid var(--line);padding:6px 18px 7px;min-height:66px}
+.strip>div:first-child{line-height:1.25}
+#sName{font-size:13.5px;color:var(--ink2);display:block}
+#sVal{font:600 21px/1.2 var(--cond);font-variant-numeric:tabular-nums}
+#sEq{display:flex;align-items:flex-start;gap:7px;overflow-x:auto;scrollbar-width:thin;padding-bottom:2px}
+#sEq .op{font:17px/1.5 var(--cond);color:var(--ink3);white-space:nowrap}
+#sEq .t{text-align:center;white-space:nowrap;flex:none}
+#sEq [data-l]:hover{background:var(--face)}
+#sEq .t b{display:block;font:600 17px/1.4 var(--cond);font-variant-numeric:tabular-nums;border-bottom:2.5px solid var(--c,transparent)}
+#sEq .t small{font-size:12px;line-height:1.35;color:var(--ink2)}
+
+/* drawers */
+details{border-top:1px solid var(--line)}
+#st1 details{border:0}
+#st1 summary{position:absolute;right:8px;bottom:7px;padding:3px 10px;font-size:14px}
+#st1 details[open] summary{position:static;margin:8px 0 0 -10px;width:max-content}
+#st1 .math{padding:6px 0 4px}
+summary{cursor:pointer;padding:8px 18px;font-size:15px;list-style-position:inside}
+summary:hover{background:var(--well)}
+.math{padding:4px 18px 18px;font-size:14.5px}
+.math>p{max-width:92ch;margin:0 0 10px;text-wrap:pretty}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px 36px}
+.cols.wide{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;min-width:100%}
+caption{text-align:left;font:600 14.5px var(--cond);padding-bottom:4px}
+th,td{text-align:right;padding:4px 10px 4px 0;border-bottom:1px solid var(--grid2);white-space:nowrap;font-weight:400}
+th{color:var(--ink2);font-size:13px}
+th:first-child,td:first-child{text-align:left}
+td b{font-weight:600}
+td.code{font:13px var(--mono)}
+tr.total td{border-top:1px solid var(--ink3);font-weight:600}
+tr.skip td{color:var(--ink3);text-align:left}
+.hit{color:light-dark(#00705d,#2cc0a2);font-weight:600}.miss{color:light-dark(#a94a06,#f08a52);font-weight:600}
+.race{display:grid;grid-template-columns:150px minmax(0,1fr) 84px;gap:6px 10px;align-items:center;font-size:13.5px;margin-bottom:8px}
+.race i{display:block;height:13px;background:var(--c);min-width:1.5px}
+.race b{font:600 15px var(--cond);font-variant-numeric:tabular-nums}
+
+/* prose below the instrument */
+.sec{padding-top:38px}
+.sec>h2{font-size:25px;margin-bottom:12px}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 44px}
+.notes article{border-top:1px solid var(--line);padding:15px 0 20px}
+h3{font-size:18px;line-height:1.28;font-weight:600;margin-bottom:5px;text-wrap:balance}
+.notes p{max-width:68ch;text-wrap:pretty}
+.notes .btn{margin-top:10px;background:none}
+[data-v]{font-weight:600;font-variant-numeric:tabular-nums}
+[data-v].say{font-weight:400}
+.real{display:grid;grid-template-columns:minmax(0,470px) minmax(0,1fr);gap:14px 44px;align-items:start}
+.real svg{width:100%;height:380px;background:var(--face);border:1px solid var(--line);border-radius:4px}
+.real p{max-width:70ch;margin-bottom:10px;text-wrap:pretty}
+.real details,.last details{border-top:0}
+.real summary,.last summary{padding:6px 0}
+.legend{list-style:none;margin:0 0 12px;font-size:14.5px}
+.legend li{display:flex;gap:9px;align-items:center}
+.legend svg{width:14px;height:14px;border:0;background:none;flex:none}
+.last{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 44px;padding-bottom:56px}
+.last ul{padding-left:18px;max-width:72ch}
+.last li{margin-bottom:6px}
+.last h2{font-size:21px;margin-bottom:8px}
+.last section{padding-top:30px}
+
+#tip{position:fixed;z-index:9;left:0;top:0;max-width:310px;background:var(--ink);color:var(--face);border-radius:4px;padding:8px 12px 9px;font-size:13.5px;line-height:1.42;pointer-events:none;visibility:hidden}
+#tip b{display:block;font:600 16px/1.3 var(--cond);font-variant-numeric:tabular-nums}
+
+@media (max-width:1180px){
+  /* Visuals, then controls, then drawers. The formula strip sticks to the bottom through all of it. */
+  .inst{grid-template-columns:minmax(0,1fr)}
+  .spine{display:contents}
+  .rail{order:1;position:static;max-height:none;border-top:1px solid var(--line);grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px 28px}
+  .strip{order:2}
+  .spine>details{order:3}
+}
+@media (max-width:900px){
+  .chips{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .row{grid-template-columns:minmax(200px,228px) minmax(0,1fr)}
+  .row #st4{grid-column:1/-1;border-left:0;border-top:1px solid var(--line)}
+  #st4::before,#wires{display:none} /* stages no longer side by side: dimming alone shows the trace */
+  #metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:0 26px}
+  .metric+.metric{border-top:0}
+  .notes,.real,.last,.cols.wide{grid-template-columns:minmax(0,1fr)}
+  .keys{padding-right:0}
+  #st1 summary{position:static;margin:6px 0 0 -10px;width:max-content}
+  .strip{grid-template-columns:minmax(0,1fr);gap:3px}
+  .strip>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+}
+@media (max-width:560px){
+  .top{display:block;position:relative}
+  .top h1{padding-right:112px}
+  #theme{position:absolute;top:14px;right:12px;padding:6px 10px;font-size:13.5px}
+  h1{font-size:26px}.promise{font-size:15.5px}
+  .chip{grid-template-columns:minmax(0,1fr);padding:6px 9px}.chip i{display:none}
+  .scene{flex-direction:column;align-items:flex-start;gap:8px}
+  .stage,.strip,.rail,.math{padding-left:13px;padding-right:13px}
+  summary{padding-left:13px}
+  #k1{grid-template-columns:minmax(0,1fr);gap:6px;width:100%}
+  .row{grid-template-columns:minmax(0,1fr)}
+  .row #st3{border-left:0;border-top:1px solid var(--line)}
+  #st3::before{display:none}
+  .race{grid-template-columns:112px minmax(0,1fr) 70px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <pattern id="hPre" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" style="fill:var(--pre);opacity:.2"/><rect width="2.4" height="6" style="fill:var(--pre)"/></pattern>
+  <pattern id="hKv" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" style="fill:var(--kv);opacity:.13"/><rect width="2" height="6" style="fill:var(--kv)"/></pattern>
+</defs></svg>
+
+<header class="top wrap">
+  <div>
+    <h1>LLM inference physics</h1>
+    <p class="promise">Prefill spends compute. Decode spends memory bandwidth. The KV cache decides how many requests split the bill.</p>
+    <p class="truth">Model configs, parameter counts and GPU peaks are real. The GPU is simplified to two limits: see <a href="#left-out">what that leaves out</a> and <a href="#check">how close it gets to measured GPUs</a>.</p>
+  </div>
+  <button id="theme" class="btn" type="button">Theme</button>
+</header>
+<noscript><p class="wrap">The simulator needs JavaScript. The explanations, simplifications and sources below work without it.</p></noscript>
+
+<main class="wrap">
+  <h2 class="sr">Scenarios</h2>
+  <ol class="chips" id="chips"></ol>
+  <div class="scene"><p id="say"></p><button id="act" class="btn" type="button" hidden></button></div>
+
+  <div class="inst" id="inst">
+    <div class="spine" id="spine">
+      <svg id="wires" aria-hidden="true"></svg>
+      <section class="stage" id="st1" aria-labelledby="t1">
+        <div class="top1"><div><h2 id="t1">Prompt and prefix cache</h2><p class="hint" id="pHint"></p></div><div id="k1"></div></div>
+        <div class="tape" id="tape">
+          <button type="button" id="stamp" role="slider" aria-label="Position of the changing timestamp in the prompt" aria-valuemin="0">time: 3:01 PM</button>
+          <svg id="svgP" role="img" aria-label="The prompt as a row of token blocks"></svg>
+        </div>
+        <ul class="keys" id="keys"></ul>
+        <details id="m1"><summary>Show the math</summary><div class="math"></div></details>
+      </section>
+      <div class="row">
+        <section class="stage" id="st2" aria-labelledby="t2">
+          <h2 id="t2">GPU memory</h2>
+          <p class="fit" id="fit" role="status"></p>
+          <svg id="svgV" role="group" aria-label="GPU memory stack"></svg>
+          <div class="knobs" id="k2"></div>
+        </section>
+        <section class="stage" id="st3" aria-labelledby="t3">
+          <h2 id="t3">Roofline</h2>
+          <p class="hint">Speed of each phase against the work it does per byte it reads</p>
+          <svg id="svgR" role="group" aria-label="Log-log roofline plot"></svg>
+          <div class="knobs two" id="k3"></div>
+        </section>
+        <section class="stage" id="st4" aria-labelledby="t4">
+          <h2 id="t4">Latency and cost</h2>
+          <p class="hint" id="cHint"></p>
+          <div id="metrics"></div>
+          <div class="knobs two" id="k4"></div>
+        </section>
+      </div>
+      <div class="strip" role="group" aria-label="Live formula">
+        <div><span id="sName"></span><span id="sVal"></span></div>
+        <div id="sEq" role="group" tabindex="0" aria-label="Formula with live values"></div>
+      </div>
+      <details id="m2"><summary>Show the math: what fits in memory</summary><div class="math"></div></details>
+      <details id="m3"><summary>Show the math: where the two dots come from</summary><div class="math"></div></details>
+      <details id="m4"><summary>Show the math: latency, throughput and dollars</summary><div class="math"></div></details>
+    </div>
+    <aside class="rail" id="rail" aria-label="Controls"></aside>
+  </div>
+
+  <section class="sec">
+    <h2>What to look for</h2>
+    <div class="notes">
+      <article><h3>Prefill reads the weights once and uses them for every prompt token</h3>
+        <p>The GPU reads <span data-v="wGB">the weights</span> from memory one time, then multiplies each weight by all <span data-v="todo">the uncached</span> uncached tokens. That is <span data-v="preAI">thousands of</span> FLOPs for every byte read. Arithmetic takes <span data-v="preTc">seconds</span> and reading takes <span data-v="preTm">milliseconds</span>, so <span class="say" data-v="preWhy">compute sets the time to first token</span>.</p></article>
+      <article><h3>Decode reads them again for every output token</h3>
+        <p>One decode step produces one token per request, and it still has to read all the weights plus every stored key and value. Right now reading takes <span data-v="decTm">milliseconds</span> per step and arithmetic takes <span data-v="decTc">far less</span>. A larger batch shares the same weight read, which is why the decode dot climbs the slope as you drag Batch.</p></article>
+      <article><h3>The KV cache usually fills the card before decode reaches the ridge</h3>
+        <p>Every stored token takes <span data-v="kvTok">hundreds of KiB</span> in this setup, so one request of <span data-v="reqTok">this many</span> tokens needs <span data-v="reqKv">several GiB</span>. Each step also re-reads that cache for every request, so decode levels off at <span data-v="lim">a fixed number of</span> FLOPs per byte however large the batch gets. <span class="say" data-v="cross"></span></p></article>
+      <article><h3>GQA shares each key and value head among several query heads</h3>
+        <p><span data-v="mName">This model</span> has <span data-v="q">many</span> query heads and <span data-v="kvh0">8</span> key/value heads, so its cache is <span data-v="qkv">several times</span> smaller than full multi-head attention would need. Switch to MHA and watch the teal segment.</p>
+        <button class="btn" data-go='{"heads":"mha"}' data-back='{"heads":"gqa"}' data-t="Switch to MHA|Back to GQA"></button></article>
+      <article><h3>Paging stores tokens that exist. Static reservation stores tokens that might.</h3>
+        <p>A static allocator has to set aside the longest sequence a request could reach. With <span data-v="maxSeq">32,768</span> slots reserved and <span data-v="reqTok">fewer</span> used, <span data-v="empty">most</span> of that memory holds nothing. For a 3,400-token chat request it would be <span data-v="emptyChat">most</span>. With 16-token blocks, at most 15 slots per request sit empty.</p>
+        <button class="btn" data-go='{"paged":false,"Lp":3000,"Lg":400}' data-back='{"paged":true}' data-t="Reserve statically for a chat request|Back to PagedAttention"></button></article>
+      <article><h3>A prefix cache stops at the first token that changed</h3>
+        <p>Each block’s hash includes the hash of the block before it, so one different token changes every hash after it. Drag <span class="num">time: 3:01 PM</span> toward the start of the prompt and the cached run shrinks to match. Put timestamps, user names and request IDs after the text that repeats.</p>
+        <button class="btn" data-go='{"prefix":true,"stamp":0}' data-back='{"prefix":true,"stamp":1}' data-t="Put the timestamp first|Put the timestamp last"></button></article>
+      <article><h3>FP8 and INT4 help in different places</h3>
+        <p>FP8 halves the bytes decode has to read. H100, L40S and RTX 4090 also multiply FP8 about twice as fast as BF16, so their compute roof rises and prefill speeds up. A100 has no FP8 cores, so it only saves memory. INT4 weights are usually expanded to BF16 before the multiply: decode gets faster, prefill does not.</p></article>
+      <article><h3>Cached tokens cost the GPU very little, which is why APIs discount them</h3>
+        <p>A cached token skips its own forward pass and is only read by the new tokens’ attention. <span class="say" data-v="cheap"></span> In December 2026, Anthropic, OpenAI and Google list cached input for their newest models at 2.5% to 10% of the normal price.</p></article>
+    </div>
+  </section>
+
+  <section class="sec" id="check">
+    <h2>How close it gets to measured GPUs</h2>
+    <div class="real">
+      <svg id="svgC" role="img" aria-label="Computed against measured throughput, log-log"></svg>
+      <div>
+        <p>MFU and MBU stand in for everything the roofline ignores, so they need checking. These are 25 published throughput results for one H100 80GB. The page predicts each one from its request shape with the MFU, MBU and memory reserve you set above.</p>
+        <p>Median error <span data-v="errMed"></span>, worst <span data-v="errMax"></span>. The shaded band is ±25%.</p>
+        <ul class="legend" id="cLeg"></ul>
+        <p>The defaults of 60% MFU and 75% MBU were chosen to fit these rows, so treat the match as a sanity check and not as a forecast. The 8% reserve is vLLM’s own default. NVIDIA does not list batch sizes, so its rows assume the largest batch that fits in 95% of free memory, up to 2,048, which is how its benchmark is configured.</p>
+        <details><summary>All 25 rows</summary><div class="scroll" id="cTab"></div></details>
+      </div>
+    </div>
+  </section>
+
+  <div class="last">
+    <section id="left-out">
+      <h2>What this model leaves out</h2>
+      <ul>
+        <li><b>Scale.</b> Layer, head and parameter counts are the published ones. What is toy-sized is the machine: one GPU with two limits, where a real server runs hundreds of kernels, each with its own intensity.</li>
+        <li><b>No queueing.</b> TTFT here is one prefill plus a fixed scheduling delay. Under load, most real TTFT is waiting.</li>
+        <li><b>One GPU.</b> No tensor parallelism, no separate prefill and decode pools, no speculative decoding.</li>
+        <li><b>Every parameter counts as 2 FLOPs per token</b>, one multiply and one add, including the embedding table and output head. That overstates work by up to 13% for the 8B model and 3% for the 70B.</li>
+        <li><b>Equal requests.</b> All requests in a batch have the same lengths, and decode is priced at the middle of the output.</li>
+        <li><b>Warm prefix cache.</b> The previous request is still cached and nothing is evicted. With paging on, the shared prefix is stored once for the whole batch.</li>
+        <li><b>FP8 covers all arithmetic.</b> In practice attention often stays in BF16. INT4 is exactly half a byte, with no group scales.</li>
+        <li><b>Memory is nominal.</b> An 80 GB card counts as 80 GiB. An H100 reports 79.65. Bytes read are in decimal GB, to match bandwidth in TB/s.</li>
+        <li><b>Blocks hold 16 tokens</b>, as in the vLLM paper. vLLM 0.34 (November 2026) raised its default to 64.</li>
+        <li><b>Token IDs are made up</b> and hashed to 32 bits so you can compare them by eye. vLLM hashes with SHA-256.</li>
+        <li><b>The MHA models do not exist.</b> The toggle widens the K and V projections to one pair per query head, so weights grow along with the cache.</li>
+        <li><b>Cost is rental price times GPU time</b> with the GPU always busy. At 40% utilization, multiply by 2.5.</li>
+      </ul>
+      <details id="tests"><summary></summary><ul></ul></details>
+    </section>
+    <section id="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>Williams, Waterman, Patterson (2009), <a href="https://doi.org/10.1145/1498765.1498785">Roofline: an insightful visual performance model for multicore architectures</a></li>
+        <li>Vaswani et al. (2017), <a href="https://arxiv.org/abs/1706.03762">Attention is all you need</a></li>
+        <li>Pope et al. (2022), <a href="https://arxiv.org/abs/2211.05102">Efficiently scaling transformer inference</a></li>
+        <li>Ainslie et al. (2023), <a href="https://arxiv.org/abs/2305.13245">GQA: training generalized multi-query transformer models from multi-head checkpoints</a></li>
+        <li>Kwon et al. (2023), <a href="https://arxiv.org/abs/2309.06180">Efficient memory management for large language model serving with PagedAttention</a> (vLLM)</li>
+        <li>Zheng et al. (2024), <a href="https://arxiv.org/abs/2312.07104">SGLang: efficient execution of structured language model programs</a> (RadixAttention)</li>
+        <li>Block hashing rules: <a href="https://docs.vllm.ai/en/latest/design/prefix_caching/">vLLM prefix caching design</a></li>
+        <li>MFU and MBU: <a href="https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices">Databricks, LLM inference performance engineering</a></li>
+        <li>GPU peaks: NVIDIA <a href="https://www.nvidia.com/en-us/data-center/h100/">H100</a>, <a href="https://images.nvidia.com/data-center/a100/a100-datasheet.pdf">A100</a>, <a href="https://www.nvidia.com/en-us/data-center/l40s/">L40S</a>, <a href="https://images.nvidia.com/aem-dam/Solutions/Data-Center/l4/nvidia-ada-gpu-architecture-whitepaper-V2.02.pdf">RTX 4090</a>. Dense rates, without sparsity.</li>
+        <li>Model configs: <a href="https://huggingface.co/meta-llama/Llama-3.1-8B">Llama-3.1-8B</a>, <a href="https://huggingface.co/meta-llama/Llama-3.1-70B">Llama-3.1-70B</a>, <a href="https://huggingface.co/Qwen/Qwen2.5-32B">Qwen2.5-32B</a></li>
+        <li>Measured throughput: <a href="https://nvidia.github.io/TensorRT-LLM/0.21.0/performance/perf-overview.html">TensorRT-LLM 0.21</a> and <a href="https://nvidia.github.io/TensorRT-LLM/0.19.0/performance/perf-overview.html">0.19</a> (NVIDIA), <a href="https://runinfra.ai/news/vllm-vs-sglang-vs-tensorrt-llm-benchmark">vLLM 0.23 sweep</a> (RunInfra, self-reported)</li>
+        <li>GPU rental prices: <a href="https://rentgpu.org/articles/gpu-rental-price-index-2026-11">RentGPU index, November 2026 medians</a></li>
+        <li>Cached-input prices: <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic</a>, <a href="https://developers.openai.com/api/docs/pricing">OpenAI</a>, <a href="https://ai.google.dev/gemini-api/docs/pricing">Google</a></li>
+      </ul>
+    </section>
+  </div>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+'use strict';
+/* ---------- 1. Compute core: pure functions, no DOM ---------- */
+const GIB = 2 ** 30, BLOCK = 16;
+const MODELS = {
+  l8:  { name: 'Llama-3.1-8B',  layers: 32, d: 4096, q: 32, kv: 8, dh: 128, ff: 14336, vocab: 128256, bias: 0, published: 8030261248 },
+  q32: { name: 'Qwen-2.5-32B',  layers: 64, d: 5120, q: 40, kv: 8, dh: 128, ff: 27648, vocab: 152064, bias: 1, published: 32763876352 },
+  l70: { name: 'Llama-3.1-70B', layers: 80, d: 8192, q: 64, kv: 8, dh: 128, ff: 28672, vocab: 128256, bias: 0, published: 70553706496 },
+};
+// Dense TFLOPS, TB/s, and the November 2026 median rental price per hour.
+const GPUS = {
+  h100:  { name: 'H100 SXM 80GB', vram: 80, bf16: 989, fp8: 1979, tbs: 3.35,  price: 3.29 },
+  a100:  { name: 'A100 SXM 80GB', vram: 80, bf16: 312, fp8: 312,  tbs: 2.039, price: 1.59 },
+  l40s:  { name: 'L40S 48GB',     vram: 48, bf16: 362, fp8: 733,  tbs: 0.864, price: 0.97 },
+  r4090: { name: 'RTX 4090 24GB', vram: 24, bf16: 165, fp8: 330,  tbs: 1.008, price: 0.43 },
+};
+const W_BYTES = { bf16: 2, fp8: 1, int4: 0.5 }, KV_BYTES = { bf16: 2, fp8: 1 };
+
+// Counted from the config, so the MHA ablation also pays for its wider K and V projections.
+function countParams(m, kvHeads) {
+  const kvDim = kvHeads * m.dh;
+  const attn = 2 * m.d * m.d + 2 * m.d * kvDim + m.bias * (m.d + 2 * kvDim);
+  return 2 * m.vocab * m.d + m.layers * (attn + 3 * m.d * m.ff + 2 * m.d) + m.d;
+}
+const kvBytes = (layers, kvHeads, dHead, seqLen, batch, bytes) => 2 * layers * kvHeads * dHead * seqLen * batch * bytes;
+
+// Two requests share their first `shared` tokens except for one timestamp token at index `bust`.
+const tokenId = i => Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+function blockHashes(L, shared, bust, request) {
+  const out = [];
+  let h = 0x811c9dc5; // carried across blocks, so each hash covers its parent
+  for (let b = 0; (b + 1) * BLOCK <= L; b++) {
+    for (let i = b * BLOCK; i < (b + 1) * BLOCK; i++) {
+      const id = i === bust ? tokenId(-1 - request) : i < shared ? tokenId(i) : tokenId(i + (request + 1) * 2 ** 24);
+      h = Math.imul(h ^ id, 0x01000193);
+      h ^= h >>> 15;
+    }
+    out.push(h >>> 0);
+  }
+  return out;
+}
+const hitMemo = new Map();
+function cachedTokens(L, shared, bust) {
+  const key = L + '|' + shared + '|' + bust;
+  if (hitMemo.has(key)) return hitMemo.get(key);
+  const stored = new Set(blockHashes(L, shared, bust, 0)), now = blockHashes(L, shared, bust, 1);
+  let n = 0;
+  while (n < now.length && stored.has(now[n])) n++;
+  const hit = Math.min(n, Math.floor((L - 1) / BLOCK)) * BLOCK; // the last token is always recomputed
+  if (hitMemo.size > 200) hitMemo.clear();
+  hitMemo.set(key, hit);
+  return hit;
+}
+
+// Discrete choices -> plain numbers.
+function plan(s) {
+  const m = MODELS[s.model], g = GPUS[s.gpu], kv = s.heads === 'mha' ? m.q : m.kv;
+  const shared = Math.round(s.shared * s.Lp), bust = Math.round(s.stamp * (s.Lp - 1));
+  const cached = s.prefix ? cachedTokens(s.Lp, shared, bust) : 0;
+  const share = s.paged ? cached : 0, own = s.Lp + s.Lg - share;
+  return {
+    P: countParams(m, kv), w: W_BYTES[s.wq], heads: m.layers * m.q * m.dh,
+    kvTok: kvBytes(m.layers, kv, m.dh, 1, 1, KV_BYTES[s.kq]),
+    Lp: s.Lp, Lg: s.Lg, B: s.B, shared, bust, cached, share,
+    slot: s.paged ? Math.ceil(own / BLOCK) * BLOCK : Math.max(s.maxSeq, own),
+    cap: g.vram * GIB, reserve: s.reserve * g.vram * GIB,
+    peak: (s.wq === 'fp8' ? g.fp8 : g.bf16) * 1e12, bw: g.tbs * 1e12,
+    mfu: s.mfu, mbu: s.mbu, sched: s.sched, price: s.price ?? g.price,
+  };
+}
+function phase(n, flopsW, flopsA, bytesW, bytesK) {
+  const flops = flopsW + flopsA, bytes = bytesW + bytesK;
+  const tc = flops / (n.peak * n.mfu), tm = bytes / (n.bw * n.mbu), t = Math.max(tc, tm);
+  return { flopsW, flopsA, bytesW, bytesK, flops, bytes, tc, tm, t, ai: flops / bytes, rate: flops / t, compute: tc >= tm };
+}
+// Plain numbers -> memory, both phases, latency, cost.
+function simulate(n) {
+  const weights = n.P * n.w, own = n.Lp + n.Lg - n.share, ctx = n.Lp + n.Lg / 2, usd = n.price / 3600 * 1e6;
+  const kv = n.kvTok * (n.share + n.B * own), waste = Math.max(0, n.kvTok * n.B * (n.slot - own));
+  const vram = weights + n.reserve + kv + waste, room = n.cap - weights - n.reserve - n.kvTok * n.share;
+  const prefill = phase(n, 2 * n.P * (n.Lp - n.cached), 2 * n.heads * (n.Lp * (n.Lp + 1) - n.cached * (n.cached + 1)), weights, n.kvTok * n.Lp);
+  const decode = phase(n, 2 * n.P * n.B, 4 * n.heads * ctx * n.B, weights, n.kvTok * ctx * n.B);
+  return {
+    ...n, weights, own, ctx, kv, waste, vram, room, oom: vram > n.cap,
+    maxB: Math.max(0, Math.floor(room / (n.kvTok * n.slot))),
+    prefill, decode, ridge: n.peak * n.mfu / (n.bw * n.mbu), ridge0: n.peak / n.bw,
+    aiLimit: (2 * n.P + 4 * n.heads * ctx) / (n.kvTok * ctx),
+    ttft: n.sched + prefill.t, tpot: decode.t, tput: n.B / decode.t,
+    both: n.B * n.Lg / (n.B * prefill.t + n.Lg * decode.t),
+    costIn: usd * prefill.t / n.Lp, costOut: usd * decode.t / n.B,
+  };
+}
+const run = s => simulate(plan(s));
+
+const BASE = { model: 'q32', gpu: 'h100', heads: 'gqa', paged: true, prefix: false, wq: 'bf16', kq: 'bf16',
+  Lp: 32000, Lg: 500, B: 1, shared: .9, stamp: 1, maxSeq: 32768, reserve: .08, mfu: .6, mbu: .75, sched: .01, price: null };
+
+/* Published output tokens/s on one H100 80GB: [prompt, output, measured, batch]. No batch = largest that fits. */
+const BENCH = [
+  { name: 'vLLM 0.23, Llama-3.1-8B BF16, batch 1 to 256', short: 'vLLM 8B BF16', mark: 'c', set: { model: 'l8' },
+    rows: [[1024,256,158,1],[1024,256,1096,8],[1024,256,2921,32],[1024,256,4040,64],[1024,256,4943,128],[1024,256,5333,256]] },
+  { name: 'TensorRT-LLM 0.21, Llama-3.1-8B FP8, 11 request shapes', short: 'TensorRT-LLM 8B FP8', mark: 's', set: { model: 'l8', wq: 'fp8', kq: 'fp8' },
+    rows: [[128,128,26401.48],[128,2048,21413.21],[128,4096,13541.54],[500,2000,17571.01],[1000,1000,14991.62],[1000,2000,13505.23],[1024,2048,13165.91],[2048,128,3275.55],[2048,2048,9462.43],[5000,500,3276.47],[20000,2000,1340.69]] },
+  { name: 'TensorRT-LLM 0.19, Llama-3.1-70B FP8, 8 request shapes', short: 'TensorRT-LLM 70B FP8', mark: 't', set: { model: 'l70', wq: 'fp8', kq: 'fp8' },
+    rows: [[128,128,3191.27],[128,2048,745.19],[1000,1000,734.67],[1000,2000,526.31],[1024,2048,525.43],[2048,128,315.90],[2048,2048,357.98],[5000,500,203.27]] },
+];
+function predictBench(knobs) {
+  return BENCH.flatMap(b => b.rows.map(([Lp, Lg, measured, batch]) => {
+    const n = plan({ ...BASE, ...knobs, ...b.set, Lp, Lg });
+    n.B = batch ?? Math.max(1, Math.min(2048, Math.floor(.95 * (n.cap - n.P * n.w - n.reserve) / (n.kvTok * n.slot))));
+    const computed = simulate(n).both;
+    return { b, Lp, Lg, batch: n.B, measured, computed, err: computed / measured - 1 };
+  }));
+}
+
+/* ---------- 2. Formatting ---------- */
+const int = x => Math.round(x).toLocaleString('en-US');
+const sig = x => { const a = Math.abs(x); return a < 1000 && a > .5 && Math.abs(x - Math.round(x)) < 1e-9 ? '' + Math.round(x) : a >= 100 ? int(x) : a >= 10 ? x.toFixed(1) : a >= 1 ? x.toFixed(2) : a < 1e-9 ? '0' : x.toFixed(Math.min(7, 2 - Math.floor(Math.log10(a)))); };
+const gib = b => b < 1 ? '0 GiB' : b < .0995 * GIB ? sig(b / 2 ** 20) + ' MiB' : b < 1024 * GIB ? sig(b / GIB) + ' GiB' : sig(b / GIB / 1024) + ' TiB';
+const time = s => s >= 1 ? sig(s) + ' s' : s >= 1e-3 || !s ? sig(s * 1e3) + ' ms' : sig(s * 1e6) + ' µs';
+const usd = x => '$' + (x >= 1000 ? int(x) : x >= 1 ? x.toFixed(2) : sig(x));
+const rent = x => '$' + x.toFixed(2);
+const si = (x, u) => { for (const [p, d] of [['P', 1e15], ['T', 1e12], ['G', 1e9], ['M', 1e6]]) if (x >= d) return sig(x / d) + ' ' + p + u; return sig(x) + ' ' + u; };
+const pct = x => Math.round(x * 100) + '%';
+const times = x => (x >= 9.95 || Math.abs(x - Math.round(x)) < .005 ? int(x) : x.toFixed(1)) + '×';
+const perTok = b => b >= 2 ** 20 ? sig(b / 2 ** 20) + ' MiB' : sig(b / 1024) + ' KiB';
+const billions = x => sig(x / 1e9) + ' billion';
+
+/* ---------- 3. Scenarios ---------- */
+const SCENES = [
+  { name: 'Long-context agent', sub: '32k prompt, batch 1', key: 'prefill', set: {},
+    act: 'Turn on prefix caching', back: 'Turn caching off again', do: { prefix: true }, undo: { prefix: false },
+    say: (r, on) => on
+      ? `The first ${int(r.cached)} tokens were processed last turn, so prefill only covers the other ${int(r.Lp - r.cached)}. TTFT is now ${time(r.ttft)}. TPOT is still ${time(r.tpot)}, because decode reads the same bytes either way.`
+      : `One agent sends ${int(r.Lp)} tokens and has the GPU to itself. Prefill takes ${time(r.prefill.t)}, limited by arithmetic. Each output token then takes ${time(r.tpot)}, limited by how fast memory can deliver the weights and cache.` },
+  { name: 'Prefix cache rescue', sub: '90% of the prompt repeats', key: 'cached', set: { prefix: true },
+    act: 'Move the timestamp to the top', back: 'Move it back to the end', do: { stamp: 0 }, undo: { stamp: 1 },
+    say: (r, on, s) => { const off = run({ ...s, prefix: false }), good = run({ ...s, stamp: 1 }); return r.cached < good.cached
+      ? `The timestamp is now token ${int(r.bust)}. It changes the hash of its own block and of every block after it, so ${r.cached ? `only ${int(r.cached)} tokens are` : 'nothing is'} reused and TTFT is ${time(r.ttft)}. The same text now costs ${times(r.costIn / good.costIn)} as much.`
+      : `${pct(r.cached / r.Lp)} of the prompt matches the previous request, so only ${int(r.Lp - r.cached)} tokens need a forward pass. TTFT falls from ${time(off.ttft)} to ${time(r.ttft)}, and the GPU cost of input falls ${times(off.costIn / r.costIn)}.`; } },
+  { name: 'High-throughput serving', sub: 'Batch 1 → 64 on an H100', key: 'decode', set: { wq: 'fp8', Lp: 3000, Lg: 400, B: 64 }, from: { B: 1 },
+    act: 'Store the KV cache in FP8', back: 'Back to BF16 cache', do: { kq: 'fp8' }, undo: { kq: 'bf16' },
+    say: (r, on) => on
+      ? `At one byte per number the cache is half the size, so batch ${r.B} fits and the limit moves to ${r.maxB}. Each step also reads less, which brings output down to ${usd(r.costOut)} per million tokens.`
+      : `Batching spreads one read of the weights over more requests, so the decode dot climbs toward the ridge. The KV cache fills the card first: batch ${r.maxB} fits and batch ${r.maxB + 1} does not.` },
+  { name: 'Why GQA changed everything', sub: '70B, 8 KV heads → 64', key: 'kv', set: { model: 'l70', wq: 'fp8', Lp: 4000, Lg: 500, B: 4 },
+    act: 'Give every query head its own KV', back: 'Back to GQA', do: { heads: 'mha' }, undo: { heads: 'gqa' },
+    say: (r, on, s) => { const g = run({ ...s, heads: 'gqa' }); return on
+      ? `The same ${r.B} requests now need ${gib(r.kv)} of cache, ${times(r.kv / g.kv)} as much. The wider key and value projections add another ${gib(r.weights - g.weights)} of weights.`
+      : `Llama-3.1-70B shares 8 key/value heads among 64 query heads. That holds the cache for ${r.B} requests of ${int(r.Lp + r.Lg)} tokens down to ${gib(r.kv)}, so they fit with ${gib(r.cap - r.vram)} to spare.`; } },
+  { name: '70B on one 48 GB card', sub: 'L40S, BF16 → INT4', key: 'weights', set: { model: 'l70', gpu: 'l40s', Lp: 4000, Lg: 500 },
+    act: 'Quantize weights to INT4', back: 'Back to BF16', do: { wq: 'int4' }, undo: { wq: 'bf16' },
+    say: (r, on) => on
+      ? `INT4 stores half a byte per parameter. The weights take ${gib(r.weights)}, ${r.maxB} requests of this size fit, and decode speeds up because there are fewer bytes to read.`
+      : `In BF16 the weights alone take ${gib(r.weights)}, ${times(r.weights / r.cap)} the memory on this card. FP8 halves that and still does not fit.` },
+];
+
+/* ---------- 4. State and motion ---------- */
+const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let S = { ...BASE }, N = plan(S), R = simulate(N), focusKey = 'prefill', hot = null, scene = 0, tween = 0;
+
+// Interpolates the configuration, not the results, so every frame is a real run of the model.
+function mix(a, b, u) {
+  const out = { ...b }, frac = ['shared', 'bust', 'cached', 'share'];
+  for (const k in b) if (!frac.includes(k)) out[k] = a[k] > 0 && b[k] > 0 ? a[k] * (b[k] / a[k]) ** u : a[k] + (b[k] - a[k]) * u;
+  for (const k of frac) out[k] = out.Lp * (a[k] / a.Lp * (1 - u) + b[k] / b.Lp * u);
+  return out;
+}
+function go(patch, ms = 450, then) {
+  S = { ...S, ...patch };
+  const a = N, b = plan(S), id = ++tween;
+  afterChange();
+  const end = () => { N = b; draw(); then?.(); };
+  if (!ms || still.matches || document.hidden) return end();
+  const t0 = performance.now();
+  requestAnimationFrame(function step(t) {
+    if (id !== tween) return;
+    const u = clamp((t - t0) / ms, 0, 1);
+    if (u >= 1) return end();
+    N = mix(a, b, u * u * (3 - 2 * u));
+    draw();
+    requestAnimationFrame(step);
+  });
+}
+function touch(patch, ms = 0) { scene = -1; go(patch, ms); }
+function loadScene(i) {
+  const c = SCENES[i], set = { ...BASE, ...c.set };
+  scene = i; focusKey = c.key;
+  if (c.from && !still.matches) go({ ...set, ...c.from }, 400, () => go({ B: set.B }, 3200)); else go(set);
+}
+
+/* ---------- 5. What each element is, with its live formula ---------- */
+const HUE = { cached: '--kv', kv: '--kv', waste: '--kv', redo: '--pre', fresh: '--pre', prefill: '--pre', ttft: '--pre', costIn: '--pre',
+  out: '--dec', decode: '--dec', tpot: '--dec', tput: '--dec', costOut: '--dec', weights: '--wt', reserve: '--rs', vram: '--red', free: '--line' };
+const LINEAGE = {
+  cached: ['cached', 'kv'], redo: ['redo', 'fresh', 'prefill', 'ttft', 'costIn'], fresh: ['redo', 'fresh', 'prefill', 'ttft', 'costIn', 'kv'], out: ['out', 'kv', 'decode'],
+  weights: ['weights', 'prefill', 'decode'], reserve: ['reserve'], kv: ['cached', 'redo', 'fresh', 'out', 'kv', 'decode'], waste: ['waste'], free: ['free'], vram: ['weights', 'reserve', 'kv', 'waste', 'vram'],
+  prefill: ['redo', 'fresh', 'weights', 'prefill', 'ttft', 'costIn'], decode: ['weights', 'kv', 'decode', 'tpot', 'tput', 'costOut'], ridge: ['ridge', 'prefill', 'decode'], limit: ['limit', 'kv', 'decode', 'vram'],
+  ttft: ['redo', 'fresh', 'prefill', 'ttft'], tpot: ['weights', 'kv', 'decode', 'tpot'], tput: ['weights', 'kv', 'decode', 'tpot', 'tput'], costIn: ['redo', 'fresh', 'prefill', 'costIn'], costOut: ['weights', 'kv', 'decode', 'tpot', 'costOut'],
+};
+const EDGES = [['cached','kv'],['redo','prefill'],['fresh','prefill'],['out','kv'],['weights','prefill'],['weights','decode'],['kv','decode'],['prefill','ttft'],['prefill','costIn'],['decode','tpot'],['decode','tput'],['decode','costOut']];
+
+const T = (v, s, k) => ({ v, s, k });
+function about(k) {
+  const m = MODELS[S.model], g = GPUS[S.gpu], p = R.prefill, d = R.decode, B = int(R.B), kvh = S.heads === 'mha' ? m.q : m.kv;
+  const todo = R.Lp - R.cached, B1 = KV_BYTES[S.kq] === 2 ? '2 bytes' : '1 byte', hour = [T(rent(R.price), 'per GPU-hour'), '÷', T('3,600', 'seconds'), '×'];
+  const race = x => [T(time(x.tc), 'arithmetic'), ',', T(time(x.tm), 'memory reads')];
+  const bound = x => x.compute ? `Limited by compute: arithmetic takes ${time(x.tc)}, memory reads ${time(x.tm)}.` : `Limited by memory bandwidth: reads take ${time(x.tm)}, arithmetic ${time(x.tc)}.`;
+  switch (k) {
+    case 'cached': return { name: 'Tokens read from the prefix cache', val: int(R.cached),
+      eq: S.prefix ? ['⌊ min(', T(int(R.Lp - 1), 'prompt − 1'), ',', T(int(R.shared), 'shared prefix'), ',', T(int(R.bust), 'timestamp position'), ') ÷', T('16', 'block size'), '⌋ ×', T('16', 'block size')] : [T('off', 'prefix caching')],
+      say: S.prefix ? 'These tokens match the previous request from the first block on, so their keys and values are reused instead of recomputed.' : 'Prefix caching is off, so every request recomputes its whole prompt.' };
+    case 'redo': return { name: 'Seen before, computed again', val: int(Math.max(0, R.shared - R.cached)), eq: [T(int(R.shared), 'shared prefix'), '−', T(int(R.cached), 'reused', 'cached')],
+      say: S.prefix ? 'Same text as the previous request. A changed token earlier in the prompt gave these blocks new hashes.' : 'Same text as the previous request, recomputed because prefix caching is off.' };
+    case 'fresh': return { name: 'Tokens to prefill', val: int(todo), eq: [T(int(R.Lp), 'prompt'), '−', T(int(R.cached), 'reused', 'cached')],
+      say: `All of these go through all ${m.layers} layers before the first output token appears.` };
+    case 'out': return { name: 'Output tokens', val: int(R.Lg), eq: [T(int(R.Lg), 'decode steps', 'decode'), '×', T(perTok(R.kvTok), 'KV added per step', 'kv'), '=', T(gib(R.kvTok * R.Lg), 'per request', 'kv')],
+      say: 'Generated one at a time. Each one takes a full decode step and adds one more entry to the KV cache.' };
+    case 'weights': return { name: 'Model weights', val: gib(R.weights), eq: [T(billions(R.P), 'parameters'), '×', T(R.w === 2 ? '2 bytes' : R.w === 1 ? '1 byte' : '½ byte', 'each (' + S.wq.toUpperCase() + ')')],
+      say: 'Read from memory once per prefill, and once more for every decode step.' };
+    case 'reserve': return { name: 'Runtime reserve', val: gib(R.reserve), eq: [T(pct(S.reserve), 'held back'), '×', T(g.vram + ' GiB', 'card', 'vram')],
+      say: 'CUDA context, activations and safety margin. vLLM holds back 8% of the card by default.' };
+    case 'kv': return { name: 'KV cache', val: gib(R.kv), eq: [T('2', 'K and V'), '×', T(m.layers, 'layers'), '×', T(kvh, 'KV heads'), '×', T(m.dh, 'head size'), '×', T(B1, 'per number'), ...(R.share > 0
+        ? ['× (', T(int(R.share), 'shared once', 'cached'), '+', T(B, 'batch'), '×', T(int(R.own), 'own tokens', 'fresh'), ')']
+        : ['× (', T(int(R.Lp), 'prompt', 'fresh'), '+', T(int(R.Lg), 'output', 'out'), ') ×', T(B, 'batch')])],
+      say: `One key and one value vector per KV head, per layer, for every token. That is ${perTok(R.kvTok)} per token.` };
+    case 'waste': return { name: 'Waste: reserved but empty', val: gib(R.waste), eq: [T(B, 'batch'), '× (', T(int(R.slot), 'slots reserved'), '−', T(int(R.own), 'tokens stored'), ') ×', T(perTok(R.kvTok), 'per token', 'kv')],
+      say: S.paged ? 'Only the unfilled end of each request’s last 16-token block.' : `Each request reserves ${int(R.slot)} slots and fills ${int(R.own)}. Nobody else can use the rest.` };
+    case 'free': return { name: R.oom ? 'Missing memory' : 'Free memory', val: gib(Math.abs(R.cap - R.vram)), eq: [T(g.vram + ' GiB', 'card', 'vram'), '−', T(gib(R.vram), 'needed')],
+      say: `The largest batch of this shape that fits is ${int(R.maxB)}.` };
+    case 'vram': return { name: 'Memory needed', val: gib(R.vram), eq: [T(gib(R.weights), 'weights', 'weights'), '+', T(gib(R.reserve), 'reserve', 'reserve'), '+', T(gib(R.kv), 'KV cache', 'kv'), '+', T(gib(R.waste), 'waste', 'waste'), R.oom ? '>' : '≤', T(g.vram + ' GiB', 'card')],
+      say: `The card holds ${g.vram} GiB. ${R.oom ? 'This setup does not fit.' : 'This setup fits.'}` };
+    case 'limit': return { name: 'Largest batch that fits', val: int(R.maxB), eq: ['⌊ (', T(g.vram + ' GiB', 'card', 'vram'), '−', T(gib(R.weights), 'weights', 'weights'), '−', T(gib(R.reserve), 'reserve', 'reserve'), ...(R.share > 0 ? ['−', T(gib(R.share * R.kvTok), 'shared prefix', 'cached')] : []), ') ÷', T(gib(R.kvTok * R.slot), 'per request', 'kv'), '⌋'],
+      say: 'Decode can climb this far up the slope before the KV cache runs out of memory.' };
+    case 'prefill': return { name: 'Prefill intensity', val: sig(p.ai) + ' FLOP/byte', eq: ['(', T('2', 'per weight'), '×', T(billions(R.P), 'parameters', 'weights'), '×', T(int(todo), 'tokens to prefill', 'fresh'), '+', T(si(p.flopsA, 'FLOP'), 'attention'), ') ÷ (', T(si(p.bytesW, 'B'), 'weights read', 'weights'), '+', T(si(p.bytesK, 'B'), 'KV cache', 'kv'), ')'],
+      say: bound(p) };
+    case 'decode': return { name: 'Decode intensity', val: sig(d.ai) + ' FLOP/byte', eq: [T(B, 'batch'), '× (', T('2', 'per weight'), '×', T(billions(R.P), 'parameters', 'weights'), '+', T(si(d.flopsA / R.B, 'FLOP'), 'attention'), ') ÷ (', T(si(d.bytesW, 'B'), 'weights read', 'weights'), '+', T(B, 'batch'), '×', T(si(d.bytesK / R.B, 'B'), 'KV read', 'kv'), ')'],
+      say: bound(d) };
+    case 'ridge': return { name: 'Ridge point', val: sig(R.ridge) + ' FLOP/byte', eq: ['(', T(int(R.peak / 1e12), 'peak TFLOP/s'), '×', T(pct(R.mfu), 'MFU'), ') ÷ (', T(sig(R.bw / 1e12), 'peak TB/s'), '×', T(pct(R.mbu), 'MBU'), ')'],
+      say: `Left of this line a phase waits for memory. Right of it, for arithmetic. Datasheet peaks alone put it at ${sig(R.ridge0)}.` };
+    case 'ttft': return { name: 'Time to first token', val: time(R.ttft), eq: [T(time(R.sched), 'scheduling'), '+ max(', ...race(p), ')'], say: `${int(todo)} of ${int(R.Lp)} prompt tokens need prefill. Queueing is not included.` };
+    case 'tpot': return { name: 'Time per output token', val: time(R.tpot), eq: ['max(', ...race(d), ')'], say: `Each user sees ${sig(1 / R.tpot)} tokens per second.` };
+    case 'tput': return { name: 'Decode throughput', val: sig(R.tput) + ' tok/s', eq: [T(B, 'batch'), '÷', T(time(R.tpot), 'per step', 'tpot')], say: 'All requests in the batch together, while the GPU only decodes.' };
+    case 'costIn': return { name: 'Cost of 1M input tokens', val: usd(R.costIn), eq: [...hour, T(time(p.t), 'prefill', 'prefill'), '÷', T(int(R.Lp), 'prompt tokens'), '×', T('1M', 'tokens')], say: 'GPU time for prefill, spread over the whole prompt, cached tokens included.' };
+    case 'costOut': return { name: 'Cost of 1M output tokens', val: usd(R.costOut), eq: [...hour, T(time(R.tpot), 'per step', 'tpot'), '÷', T(B, 'batch'), '×', T('1M', 'tokens')], say: 'GPU time per decode step, split across the batch.' };
+  }
+}
+
+/* ---------- 6. Drawing ---------- */
+const svgP = $('#svgP'), svgV = $('#svgV'), svgR = $('#svgR'), svgC = $('#svgC'), inst = $('#inst'), spine = $('#spine'), stamp = $('#stamp'), tip = $('#tip');
+const size = {};
+const attr = (el, a) => { for (const k in a) el.setAttribute(k, a[k]); return el; };
+const put = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
+const swatch = k => `<svg class="sw" viewBox="0 0 13 13" aria-hidden="true"><rect x=".75" y=".75" width="11.5" height="11.5" style="${k === 'out' ? 'fill:color-mix(in srgb,var(--dec) 14%,transparent);stroke:var(--dec);stroke-width:1.5' : `fill:${k === 'redo' ? 'url(#hPre)' : `var(${HUE[k]})`}`}"/></svg>`;
+
+svgP.innerHTML = `<g data-k="cached"><rect data-a="cached" style="fill:var(--kv)"/></g><g data-k="redo"><rect data-a="redo" style="fill:url(#hPre)"/></g><g data-k="fresh"><rect data-a="fresh" style="fill:var(--pre)"/></g>
+  <g data-k="out"><rect data-a="out" style="fill:color-mix(in srgb,var(--dec) 14%,transparent);stroke:var(--dec);stroke-width:1.5"/></g><g pointer-events="none"><path id="cells" style="stroke:var(--face);stroke-width:1.5"/><line id="stem" style="stroke:var(--ink);stroke-width:2"/><g id="segs"></g></g>`;
+$('#keys').innerHTML = [['cached', 'read from cache'], ['redo', 'seen before, recomputed'], ['fresh', 'new, computed'], ['out', 'to generate']].map(([k, t]) => `<li data-k="${k}" tabindex="0">${swatch(k)}<b id="n-${k}"></b>${t}</li>`).join('');
+
+function drawPrompt() {
+  const W = size.svgP.width, total = R.Lp + R.Lg, x = t => t / total * W, H = 36, redoEnd = Math.max(R.cached, R.shared);
+  const rect = (k, a, b) => attr($(`[data-a=${k}]`, svgP), { x: x(a) + (k === 'out' ? .75 : 0), y: k === 'out' ? .75 : 0, width: Math.max(0, x(b) - x(a) - (k === 'out' ? 1.5 : 0)), height: H - (k === 'out' ? 1.5 : 0) });
+  rect('cached', 0, R.cached); rect('redo', R.cached, redoEnd); rect('fresh', redoEnd, R.Lp); rect('out', R.Lp, total);
+  const perCell = Math.ceil(total / BLOCK / clamp(Math.floor(W / 11), 24, 96));
+  let cells = '';
+  for (let t = perCell * BLOCK; t < total; t += perCell * BLOCK) cells += `M${x(t).toFixed(1)} 0v${H}`;
+  attr($('#cells'), { d: cells });
+  const sx = x(R.bust), half = stamp.offsetWidth / 2;
+  attr($('#stem'), { x1: sx, x2: sx, y1: -8, y2: H });
+  stamp.style.left = clamp(sx, half, W - half) + 'px';
+  attr(stamp, { 'aria-valuemax': S.Lp - 1, 'aria-valuenow': Math.round(R.bust), 'aria-valuetext': `token ${int(R.bust)} of ${int(R.Lp)}, ${int(R.cached)} tokens reused` });
+  const s = R.shared, segs = [[0, s * .25, 'Tool definitions', 'Tools'], [s * .25, s * .4, 'System prompt', 'System'], [s * .4, s, 'Retrieved documents', 'Docs'], [s, R.Lp, 'User turn', 'User'], [R.Lp, total, 'Output', 'Out']];
+  put($('#segs'), segs.map(([a, b, long, short]) => {
+    const w = x(b) - x(a), t = w > long.length * 6.6 + 8 ? long : w > short.length * 6.6 + 6 ? short : '';
+    return w < 3 ? '' : `<path d="M${(x(a) + 1.5).toFixed(1)} ${H + 5}v4H${(x(b) - 1.5).toFixed(1)}v-4" style="fill:none;stroke:var(--ink3)"/>${t && `<text x="${((x(a) + x(b)) / 2).toFixed(1)}" y="${H + 23}" text-anchor="middle">${t}</text>`}`;
+  }).join(''));
+  $('#n-cached').textContent = int(R.cached); $('#n-redo').textContent = int(redoEnd - R.cached); $('#n-fresh').textContent = int(R.Lp - redoEnd); $('#n-out').textContent = int(R.Lg);
+  $('#pHint').textContent = `Each cell is ${perCell === 1 ? 'one 16-token block' : perCell + ' blocks of 16 tokens'}. ${S.prefix ? 'Drag the timestamp or click the bar to move the token that changes.' : 'Prefix caching is off, so the timestamp changes nothing.'}`;
+}
+
+const VSEG = [['weights', 'Weights'], ['reserve', 'Reserve'], ['kv', 'KV cache'], ['waste', 'Waste']];
+svgV.innerHTML = [...VSEG, ['free', ''], ['vram', 'Card']].map(([k, t]) => `<g data-k="${k}" tabindex="0" role="img"><rect class="pad" fill="transparent"/>${k === 'vram' ? '<line class="cap" style="stroke:var(--red);stroke-width:2"/>' : `<rect class="seg" data-a="${k}-r" style="${k === 'free' ? 'fill:none;stroke:var(--ink3);stroke-dasharray:3 3' : `fill:${k === 'waste' ? 'url(#hKv)' : `var(${HUE[k]})`}`}"/>`}<path class="lead" style="fill:none;stroke:var(--ink3);opacity:.7"/><text class="nm">${t}</text><text class="v" text-anchor="end" data-a="${k}"></text></g>`).join('')
+  + '<path id="tear" style="fill:var(--face);stroke:var(--red);stroke-width:1.5"/>';
+
+function drawVram() {
+  const { width: W, height: H } = size.svgV, base = H - 4, x0 = 2, bw = 50, cap = R.cap, top = 10;
+  // The card line stays put until the stack outgrows the frame, then the whole scale shrinks to keep it in view.
+  const scale = Math.min((base - H * .24) / cap, (base - top) / Math.min(R.vram, cap * 4)), capY = base - cap * scale, labels = [];
+  let y = base;
+  for (const [k] of VSEG) {
+    const h = R[k] * scale, y1 = Math.max(top, y - h), g = $(`[data-k=${k}]`, svgV), shown = Math.max(0, y - y1);
+    attr($('.seg', g), { x: x0, y: y1, width: bw, height: Math.max(0, shown - (shown > 4 ? 1.5 : 0)) });
+    labels.push({ g, k, y: (y + y1) / 2, v: gib(R[k]) });
+    y = y1;
+  }
+  const g = $('[data-k=free]', svgV), over = R.vram > cap, a = Math.min(y, capY), b = Math.max(y, capY);
+  attr($('.seg', g), { x: x0 + .5, y: a + (over ? 0 : 2), width: bw - 1, height: Math.max(0, b - a - (over ? 0 : 4)) });
+  $('.seg', g).style.stroke = over ? 'var(--red)' : 'var(--ink3)';
+  $('.seg', g).style.strokeDasharray = over ? 'none' : '3 3';
+  $('.seg', g).style.strokeWidth = over ? 2 : 1;
+  $('.nm', g).textContent = over ? 'Over by' : 'Free'; g.classList.toggle('red', over);
+  labels.push({ g, k: 'free', y: (a + b) / 2, v: gib(Math.abs(cap - R.vram)) });
+  const c = $('[data-k=vram]', svgV); c.classList.add('red');
+  attr($('.cap', c), { x1: 0, x2: x0 + bw + 8, y1: capY, y2: capY });
+  labels.push({ g: c, k: 'vram', y: capY, v: GPUS[S.gpu].vram + ' GiB' });
+  attr($('#tear'), { d: R.vram > cap * 4 ? `M${x0 - 3} ${top + 5}l8 -5 10 7 10 -7 10 7 10 -7 14 5v6l-14 -5 -10 7 -10 -7 -10 7 -10 -7 -8 5z` : '' });
+  // One label per segment, pushed apart to at least 20px.
+  labels.sort((p, q) => q.y - p.y || (p.k === 'free') - (q.k === 'free'));
+  let lim = base - 2; for (const l of labels) { l.p = Math.min(l.y, lim); lim = l.p - 20; }
+  lim = 8; for (const l of [...labels].reverse()) { l.p = Math.max(l.p, lim); lim = l.p + 20; }
+  for (const { g, k, y, p, v } of labels) {
+    const lx = x0 + bw + 20;
+    attr($('.nm', g), { x: lx, y: p + 4.5 }); attr($('.v', g), { x: W, y: p + 4.5 }).textContent = v;
+    attr($('.lead', g), { d: `M${x0 + bw + (k === 'vram' ? 8 : 2)} ${y.toFixed(1)}L${lx - 5} ${p.toFixed(1)}` });
+    attr($('.pad', g), { x: lx - 4, y: p - 10, width: W - lx + 4, height: 20 });
+    g.setAttribute('aria-label', `${$('.nm', g).textContent}: ${v}`);
+  }
+  const msg = R.oom ? `Out of memory. Needs ${gib(R.vram)}, the card has ${GPUS[S.gpu].vram} GiB.` : `Fits. Largest batch of this shape: ${int(R.maxB)}`;
+  $('#fit').classList.toggle('bad', R.oom); inst.classList.toggle('oom', R.oom);
+  put($('#fit'), `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${R.oom ? 'M8 1 15.5 14.5H.5zM8 6v4M8 11.6v1.2' : 'M2 8.5 6.2 13 14 3.5'}" style="fill:none;stroke:currentColor;stroke-width:1.8"/></svg><span>${msg}</span>`);
+}
+
+svgR.innerHTML = `<g id="paper"></g><g data-k="ridge" tabindex="0" role="img"><path id="roof0" style="fill:none;stroke:var(--ink3);stroke-dasharray:5 4"/><path id="roofHit" style="fill:none;stroke:transparent;stroke-width:16"/><path id="roof" style="fill:none;stroke:var(--ink);stroke-width:2.5;stroke-linejoin:round"/><line id="rLine" style="stroke:var(--ink3)"/><text id="rText" class="halo" text-anchor="middle"></text><text id="rMem" class="halo" text-anchor="end">memory-bound</text><text id="rCmp" class="halo">compute-bound</text><text id="peak0" class="halo" text-anchor="end"></text><text id="bw0" class="halo"></text></g>
+  <g data-k="limit" tabindex="0" role="img"><path id="track" style="fill:none;stroke:var(--dec);stroke-width:9;opacity:.28;stroke-linejoin:round"/><path id="stop" style="stroke:var(--red);stroke-width:2.5"/><text id="stopT" class="halo"></text></g>
+  ${['prefill', 'decode'].map(k => `<g data-k="${k}" tabindex="0" role="img"><line class="drop" style="stroke:var(${HUE[k]});stroke-dasharray:2 3"/><circle r="17" fill="transparent"/>${k === 'prefill' ? '<circle class="dot" r="8"' : '<path class="dot" d="M0-9.5 9.5 0 0 9.5-9.5 0z"'} data-a="${k}" style="stroke-width:2.5"/><text class="halo"><tspan style="font-weight:600;fill:var(--ink)">${k === 'prefill' ? 'Prefill' : 'Decode'}</tspan>&ensp;<tspan class="ai"></tspan></text></g>`).join('')}`;
+
+let paperKey = '';
+function drawRoof() {
+  const { width: W, height: H } = size.svgR, L = 46, right = W - 8, top = 6, bot = H - 38, lg = Math.log10;
+  const x0 = lg(.5), x1 = lg(2e6), y0 = lg(.2), y1 = lg(8000);
+  const X = v => L + (lg(v) - x0) / (x1 - x0) * (right - L), Y = v => top + (y1 - lg(v)) / (y1 - y0) * (bot - top); // Y takes TFLOP/s
+  if (paperKey !== W + 'x' + H) {
+    paperKey = W + 'x' + H;
+    let major = '', minor = '', text = '';
+    for (let e = -1; e <= 6; e++) for (let m = 1; m < 10; m++) {
+      const v = m * 10 ** e;
+      if (v >= .5 && v <= 2e6) m === 1 ? major += `M${X(v).toFixed(1)} ${top}V${bot}` : minor += `M${X(v).toFixed(1)} ${top}V${bot}`;
+      if (v >= .2 && v <= 8000) m === 1 ? major += `M${L} ${Y(v).toFixed(1)}H${right}` : minor += `M${L} ${Y(v).toFixed(1)}H${right}`;
+    }
+    for (const [v, t] of [[1, '1'], [10, '10'], [100, '100'], [1e3, '1k'], [1e4, '10k'], [1e5, '100k'], [1e6, '1M']]) text += `<text x="${X(v)}" y="${bot + 15}" text-anchor="middle">${t}</text>`;
+    for (const v of [1, 10, 100, 1000]) text += `<text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${int(v)}</text>`;
+    $('#paper').innerHTML = `<path d="${minor}" style="stroke:var(--grid2)"/><path d="${major}" style="stroke:var(--grid)"/>${text}<text x="${(L + right) / 2}" y="${H - 5}" text-anchor="middle">FLOPs done per byte read from memory</text><text transform="translate(11 ${(top + bot) / 2})rotate(-90)" text-anchor="middle">TFLOP/s</text>`;
+  }
+  const roofPath = (peak, bw) => { const start = Math.max(.5, .2 / bw); return `M${X(start).toFixed(1)} ${Y(start * bw).toFixed(1)}L${X(peak / bw).toFixed(1)} ${Y(peak).toFixed(1)}H${right}`; };
+  const peak = R.peak * R.mfu / 1e12, bw = R.bw * R.mbu / 1e12, rx = X(R.ridge);
+  attr($('#roof'), { d: roofPath(peak, bw) }); attr($('#roofHit'), { d: roofPath(peak, bw) }); attr($('#roof0'), { d: roofPath(R.peak / 1e12, R.bw / 1e12) });
+  attr($('#rLine'), { x1: rx, x2: rx, y1: top + 15, y2: bot });
+  attr($('#rText'), { x: rx, y: top + 10 }).textContent = 'Ridge ' + sig(R.ridge);
+  attr($('#rMem'), { x: rx - 6, y: bot - 7 }); attr($('#rCmp'), { x: rx + 6, y: bot - 7 });
+  attr($('#peak0'), { x: right - 2, y: Y(R.peak / 1e12) - 6 }).textContent = `Datasheet peak ${int(R.peak / 1e12)} TFLOP/s`;
+  const ang = -Math.atan2(Y(1) - Y(10), X(10) - X(1)) * 180 / Math.PI, tx = 5;
+  attr($('#bw0'), { transform: `translate(${X(tx)} ${Y(tx * R.bw / 1e12)})rotate(${ang})translate(0 -6)` }).textContent = `Datasheet ${sig(R.bw / 1e12)} TB/s`;
+
+  // Labels never touch each other, a dot, the ridge text or the frame: first free spot wins.
+  const at = ph => ({ x: X(clamp(ph.ai, .5, 2e6)), y: Y(clamp(ph.rate / 1e12, .2, 8000)) }), P = at(R.prefill), D = at(R.decode);
+  const hits = (b, list) => list.some(q => b.l < q.r && b.r > q.l && b.t < q.b && b.b > q.t), taken = [...[P, D].map(p => ({ l: p.x - 10, r: p.x + 10, t: p.y - 10, b: p.y + 10 }))];
+  const place = (el, spots) => {
+    const w = el.getComputedTextLength();
+    const box = ([x, y, a]) => { const l = a === 'end' ? x - w : a === 'middle' ? x - w / 2 : x; return { l, r: l + w, t: y - 11, b: y + 3 }; };
+    const free = b => b.l >= L + 2 && b.r <= right && b.t >= top && b.b <= bot - 2 && !hits(b, taken);
+    const s = spots.find(s => free(box(s))) ?? spots[0];
+    taken.push(box(s)); attr(el, { x: s[0], y: s[1], 'text-anchor': s[2] });
+  };
+  const steps = [6, 22, 38, 54, 70, 86], beside = p => steps.map(dy => [p.x + 14, p.y + dy, 'start']), under = (p, w) => steps.slice(1).map(dy => [clamp(p.x, (p.x > rx ? rx + 2 : L) + w / 2 + 4, right - w / 2 - 2), p.y + dy + 4, 'middle']);
+  const spots = (p, w, onRoof) => [...(onRoof ? [...under(p, w), ...beside(p)] : [...beside(p), ...under(p, w)]), ...[-10, -26, -42].map(dy => [p.x + 14, p.y + dy, 'start'])];
+  for (const [k, ph, p] of [['prefill', R.prefill, P], ['decode', R.decode, D]]) {
+    const g = $(`[data-k=${k}]`, svgR), text = $('text', g), c = `var(${HUE[k]})`;
+    attr($('.dot', g), { transform: `translate(${p.x.toFixed(2)} ${p.y.toFixed(2)})` }); attr($('circle', g), { cx: p.x, cy: p.y });
+    $('.dot', g).style.fill = R.oom ? 'var(--face)' : c; $('.dot', g).style.stroke = R.oom ? c : 'var(--face)';
+    attr($('.drop', g), { x1: p.x, x2: p.x, y1: p.y + 9, y2: bot });
+    $('.ai', g).textContent = sig(ph.ai) + ' FLOP/byte';
+    const w = text.getComputedTextLength();
+    place(text, spots(p, w, ph.compute));
+    g.setAttribute('aria-label', `${k}: ${sig(ph.ai)} FLOPs per byte, ${ph.compute ? 'compute-bound' : 'memory-bound'}`);
+  }
+  // Everything decode can reach before memory runs out.
+  const one = simulate({ ...N, B: 1 }).decode, most = simulate({ ...N, B: Math.max(1, R.maxB) }).decode, a = at(one), b = at(most), show = R.maxB > 0;
+  attr($('#track'), { d: show ? `M${a.x} ${a.y}${one.ai < R.ridge && most.ai > R.ridge ? `L${rx} ${Y(peak)}` : ''}L${b.x} ${b.y}` : '' });
+  attr($('#stop'), { d: show ? `M${b.x - 7} ${b.y - 7}l14 14` : '' });
+  $('#stopT').textContent = show ? `VRAM full at batch ${int(R.maxB)}` : '';
+  if (show) { const w = $('#stopT').getComputedTextLength(); place($('#stopT'), spots(b, w, most.compute)); }
+  for (const [id, l, r] of [['#rMem', rx - 94, rx - 1], ['#rCmp', rx + 1, rx + 102]]) $(id).style.visibility = hits({ l, r, t: bot - 24, b: bot }, taken) ? 'hidden' : 'visible';
+  $('[data-k=limit]').setAttribute('aria-label', `Largest batch that fits: ${int(R.maxB)}`);
+  $('[data-k=ridge]').setAttribute('aria-label', `Ridge point: ${sig(R.ridge)} FLOPs per byte`);
+}
+
+const METRICS = [
+  { k: 'ttft', name: 'Time to first token', lo: .01, hi: 1000, v: time, marks: { .01: '10 ms', .1: '', 1: '1 s', 10: '', 100: '100 s', 1000: '' } },
+  { k: 'tpot', name: 'Time per output token', lo: .001, hi: 10, v: time, marks: { .001: '1 ms', .01: '10', .1: '100', 1: '1 s', 10: '10' } },
+  { k: 'tput', name: 'Decode throughput', lo: 1, hi: 1e5, v: x => sig(x) + ' tok/s', marks: { 1: '1', 10: '10', 100: '100', 1000: '1k', 1e4: '10k', 1e5: '100k' } },
+  { k: 'costIn', name: '$ per 1M input', lo: .001, hi: 10, v: usd, marks: { .001: '$0.001', .01: '$0.01', .1: '$0.1', 1: '$1', 10: '$10' } },
+  { k: 'costOut', name: '$ per 1M output', lo: .01, hi: 1000, v: usd, marks: { .01: '$0.01', .1: '', 1: '$1', 10: '', 100: '$100', 1000: '' } },
+];
+const logTicks = (lo, hi, marks, h) => {
+  let s = ''; const at = v => Math.log(v / lo) / Math.log(hi / lo) * 100;
+  for (let e = Math.floor(Math.log10(lo)); 10 ** e <= hi * 1.001; e++) for (let m = 1; m < 10; m++) {
+    const v = m * 10 ** e; if (v < lo * .999 || v > hi * 1.001) continue;
+    s += `<line x1="${at(v)}%" x2="${at(v)}%" y1="${h}" y2="${h - (m === 1 ? 8 : m === 5 ? 6 : 4)}"/>`;
+  }
+  for (const [v, t] of Object.entries(marks)) s += `<text x="${at(+v)}%" y="${h + 11}" text-anchor="middle">${t}</text>`;
+  return s;
+};
+$('#metrics').innerHTML = METRICS.map(m => `<div class="metric" data-k="${m.k}" data-a="${m.k}" tabindex="0" role="img" style="--c:var(${HUE[m.k]})"><div>${m.name}<b></b></div><div class="scale"><svg aria-hidden="true"><line x1="0" x2="100%" y1="13" y2="13"/>${logTicks(m.lo, m.hi, m.marks, 13)}</svg><span class="gap"></span><span class="gho"></span><span class="ptr"></span></div><p></p></div>`).join('');
+
+function drawMetrics() {
+  const cold = simulate({ ...N, cached: 0, share: 0 }), solo = simulate({ ...N, B: 1 }), hit = cold.costIn > 1.05 * R.costIn, many = R.B > 1.01;
+  const ghost = { ttft: hit && cold, costIn: hit && cold, tpot: many && solo, tput: many && solo, costOut: many && solo };
+  const note = {
+    ttft: hit ? `${times(cold.ttft / R.ttft)} faster than ${time(cold.ttft)} uncached` : `${time(R.prefill.t)} of prefill, ${time(R.sched)} of scheduling`,
+    tpot: `${sig(1 / R.tpot)} tok/s for each user${many ? `, ${sig(1 / solo.tpot)} at batch 1` : ''}`,
+    tput: many ? `${times(R.tput / solo.tput)} the throughput of batch 1` : 'One request at a time',
+    costIn: hit ? `${times(cold.costIn / R.costIn)} cheaper than ${usd(cold.costIn)} uncached` : R.cached > 1 ? 'Almost no tokens reused' : 'No tokens reused',
+    costOut: many ? `${times(solo.costOut / R.costOut)} cheaper than ${usd(solo.costOut)} at batch 1` : 'One request pays for every weight read',
+  };
+  for (const m of METRICS) {
+    const el = $(`.metric[data-k=${m.k}]`), at = v => clamp(Math.log(v / m.lo) / Math.log(m.hi / m.lo) * 100, 0, 100), x = at(R[m.k]), g = ghost[m.k], gx = g ? at(g[m.k]) : x;
+    $('b', el).textContent = m.v(R[m.k]); $('p', el).textContent = note[m.k];
+    $('.ptr', el).style.left = x + '%'; $('.gho', el).style.cssText = `left:${gx}%;visibility:${g ? 'visible' : 'hidden'}`;
+    $('.gap', el).style.cssText = `left:${Math.min(x, gx)}%;width:${Math.abs(x - gx)}%`;
+    el.setAttribute('aria-label', `${m.name}: ${m.v(R[m.k])}. ${note[m.k]}`);
+  }
+  $('#cHint').textContent = R.oom ? 'Hypothetical: does not fit in memory' : hit && many ? '○ same setup, uncached or at batch 1' : hit ? '○ same setup, uncached' : many ? '○ same setup at batch 1' : 'With the GPU busy all the time';
+}
+
+function drawStrip() {
+  const a = about(focusKey);
+  $('#sName').textContent = a.name; $('#sVal').textContent = a.val;
+  put($('#sEq'), a.eq.map(t => t.v === undefined ? `<span class="op">${t}</span>` : `<span class="t"${t.k ? ` data-l="${t.k}" style="--c:var(${HUE[t.k]})"` : ''}><b>${t.v}</b><small>${t.s}</small></span>`).join(''));
+}
+
+// On hover, thin lines join cause to effect across the stages.
+function drawWires() {
+  const o = $('#wires').getBoundingClientRect(), lit = hot ? LINEAGE[hot] : [];
+  put($('#wires'), EDGES.filter(([a, b]) => lit.includes(a) && lit.includes(b)).map(([a, b]) => {
+    const A = $(`[data-a=${a}]`, spine).getBoundingClientRect(), B = $(`[data-a=${b}]`, spine).getBoundingClientRect();
+    if (A.width < 1) return '';
+    const fromTop = !!$(`[data-a=${a}]`, svgP), dot = b === 'prefill' || b === 'decode';
+    const x1 = fromTop ? (A.left + A.right) / 2 : A.right + 4, y1 = fromTop ? A.bottom : (A.top + A.bottom) / 2;
+    const x2 = dot ? (B.left + B.right) / 2 : b === 'kv' ? B.left - 4 : B.left - 3, y2 = dot ? (B.top + B.bottom) / 2 : b === 'kv' ? B.top : B.top + 12;
+    const p = [x1 - o.left, y1 - o.top, x2 - o.left, y2 - o.top].map(v => +v.toFixed(1)), mx = (p[0] + p[2]) / 2, my = (p[1] + p[3]) / 2;
+    return `<path d="M${p[0]} ${p[1]}C${fromTop ? `${p[0]} ${my} ${p[2]} ${my}` : `${mx} ${p[1]} ${mx} ${p[3]}`} ${p[2]} ${p[3]}" style="fill:none;stroke:var(${HUE[a]});stroke-width:1.6"/><circle cx="${p[0]}" cy="${p[1]}" r="2.6" style="fill:var(${HUE[a]})"/>`;
+  }).join(''));
+}
+
+/* ---------- 7. Drawers ---------- */
+const table = (head, rows, cap) => `<div class="scroll"><table>${cap ? `<caption>${cap}</caption>` : ''}<tr>${head.map(h => `<th scope="col">${h}</th>`).join('')}</tr>${rows.map(r => r.gap ? `<tr class="skip"><td colspan="${head.length}">${r.gap}</td></tr>` : `<tr${r.total ? ' class="total"' : ''}>${(r.total ?? r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`;
+const hex = h => h === undefined ? '' : `<span style="font-family:var(--mono);font-size:13px">${h.toString(16).padStart(8, '0')}</span>`;
+const DRAWERS = {
+  m1() {
+    const s = S, L = s.Lp, shared = Math.round(s.shared * L), bust = Math.round(s.stamp * (L - 1)), r = run(s);
+    const old = blockHashes(L, shared, bust, 0), now = blockHashes(L, shared, bust, 1), first = old.findIndex((h, i) => h !== now[i]), k = first < 0 ? now.length - 1 : first, rows = [];
+    const show = [...new Set([0, k - 1, k, k + 1, k + 2, now.length - 1])].filter(i => i >= 0 && i < now.length).sort((a, b) => a - b);
+    show.forEach((i, j) => {
+      if (j && i > show[j - 1] + 1) rows.push({ gap: `… ${int(i - show[j - 1] - 1)} more` });
+      const changed = bust >= i * BLOCK && bust < (i + 1) * BLOCK ? 'timestamp' : (i + 1) * BLOCK > shared ? 'user turn' : 'no', same = old[i] === now[i];
+      rows.push([int(i), `${int(i * BLOCK)} to ${int(i * BLOCK + 15)}`, changed, hex(old[i]), hex(now[i]), i * BLOCK < r.cached ? '<span class="hit">reused</span>' : same ? (s.prefix ? 'recomputed (last token)' : 'caching is off') : '<span class="miss">computed</span>']);
+    });
+    return `<p>The server cuts the prompt into 16-token blocks. It hashes each block’s token IDs together with the hash of the block before it, and reuses stored blocks until the first hash that does not match. These are the real hashes of both prompts on this page. Look for rows where the text did not change but the hash did.</p>`
+      + table(['Block', 'Tokens', 'Text changed?', 'Stored at 3:00 PM', 'This request, 3:01 PM', 'Result'], rows);
+  },
+  m2() {
+    const per = R.kvTok * R.slot, rows = Math.min(6, S.B), W = 520, bw = W - 70, max = Math.max(R.slot + R.share, 1), m = MODELS[S.model];
+    let bars = '';
+    for (let i = 0; i < rows; i++) {
+      const y = i * 22, a = R.share / max * bw, b = R.own / max * bw, c = (R.slot - R.own) / max * bw;
+      bars += `<text x="0" y="${y + 13}" style="font-size:15px">Req ${i + 1}</text><rect x="48" y="${y}" width="${a}" height="16" style="fill:var(--kv);opacity:${i ? .3 : 1}"/><rect x="${48 + a + (a ? 1.5 : 0)}" y="${y}" width="${b}" height="16" style="fill:var(--kv)"/><rect x="${48 + a + b + 1.5}" y="${y}" width="${Math.max(0, c - 1.5)}" height="16" style="fill:url(#hKv)"/>`;
+    }
+    const fits = (heads, paged) => int(run({ ...S, heads, paged }).maxB), tail = R.slot - R.own;
+    return `<div class="cols"><div>${table(['Where the memory goes', 'GiB'], [
+      ['Card', sig(R.cap / GIB)], ['− weights', sig(R.weights / GIB)], ['− runtime reserve', sig(R.reserve / GIB)], ...(R.share ? [['− shared prefix, stored once', sig(R.share * R.kvTok / GIB)]] : []),
+      { total: ['Room for requests', sig(R.room / GIB).replace('-', '−')] }, [`÷ one request: ${int(R.slot)} slots × ${perTok(R.kvTok)}`, sig(per / GIB)], { total: ['Largest batch that fits', int(R.maxB)] }])}</div>
+      <div><p class="num" style="font-weight:600;margin-bottom:6px">Memory held by ${rows < S.B ? `the first ${rows} of ${S.B} requests` : rows === 1 ? 'the request' : `each of the ${rows} requests`}</p><svg viewBox="0 0 ${W} ${rows * 22}" style="height:auto;max-width:${W}px" role="img" aria-label="Slots used and reserved per request">${bars}</svg>
+      <p class="hint" style="margin:6px 0 14px">${S.paged ? `${int(tail)} empty slot${tail === 1 ? '' : 's'} in each request’s last block, ${(tail / R.slot * 100).toFixed(1)}% of what it holds.${R.share ? (S.B > 1 ? ' The faded part is the shared prefix. It is stored once, and every request points to it.' : ' The first part is the shared prefix, which more requests could point to without storing it again.') : ''}` : `${int(tail)} of ${int(R.slot)} slots per request are reserved and empty: ${pct(tail / R.slot)}.`}</p>
+      ${table(['Largest batch that fits', `GQA, ${m.kv} KV heads`, `MHA, ${m.q} KV heads`], [['PagedAttention', fits('gqa', true), fits('mha', true)], [`Static, ${int(S.maxSeq)} reserved`, fits('gqa', false), fits('mha', false)]])}</div></div>`;
+  },
+  m3() {
+    const p = R.prefill, d = R.decode, c = crossing(R), row = (n, f) => [n, f(p), f(d)];
+    return `<p>Intensity is FLOPs divided by bytes. Arithmetic and memory reads overlap, so each phase takes as long as the slower of the two.</p><div class="cols wide"><div>${table(['', `Prefill, ${int(R.Lp - R.cached)} tokens`, `Decode step, batch ${int(R.B)}`], [
+      row('Weight FLOPs, 2 per parameter', x => si(x.flopsW, 'FLOP')), row('Attention FLOPs', x => si(x.flopsA, 'FLOP')), row('Weight bytes read', x => si(x.bytesW, 'B')), row('KV bytes moved', x => si(x.bytesK, 'B')),
+      { total: row('Intensity, FLOP/byte', x => sig(x.ai)) }, row(`Arithmetic at ${si(R.peak * R.mfu, 'FLOP/s')}`, x => time(x.tc)), row(`Memory at ${si(R.bw * R.mbu, 'B/s')}`, x => time(x.tm)), { total: row('Time', x => time(x.t)) }, row('Limited by', x => x.compute ? 'compute' : 'memory')])}</div>
+      <div><p><b>Prefill:</b> each ${R.w === 2 ? '2-byte' : R.w === 1 ? '1-byte' : 'half-byte'} weight is read once and does 2 FLOPs for every uncached token, so intensity is about ${R.w === 2 ? 'the number of uncached tokens' : `${2 / R.w} times the number of uncached tokens`}. Here it is ${sig(p.ai)} for ${int(R.Lp - R.cached)} tokens, with attention and KV traffic included.</p>
+      <p style="margin-top:8px"><b>Decode:</b> intensity grows with the batch, but every request also brings its own KV reads. As the batch grows without limit, intensity approaches ${sig(R.aiLimit)} FLOP/byte. The ridge is at ${sig(R.ridge)}.</p><p style="margin-top:8px">${c}</p></div></div>`;
+  },
+  m4() {
+    const p = R.prefill, d = R.decode, usdS = R.price / 3600, pre = p.t, dec = R.Lg * d.t / R.B, cold = simulate({ ...N, cached: 0, share: 0 }), disc = 1 - .9 * R.cached / R.Lp;
+    const race = (title, x, c) => { const top = Math.max(x.tc, x.tm); return `<p class="num" style="font-weight:600;margin:0 0 5px">${title}</p><div class="race" style="--c:var(${c})">${[['Arithmetic', x.tc], ['Memory reads', x.tm]].map(([n, t]) => `<span>${n}${t === top ? ' (limit)' : ''}</span><i style="width:${t / top * 100}%"></i><b>${time(t)}</b>`).join('')}</div>`; };
+    return `<div class="cols"><div>${race('Prefill: the slower one sets TTFT', p, '--pre')}${race('Decode step: the slower one sets TPOT', d, '--dec')}<p class="hint">Both run at the same time, so only the longer bar counts.</p></div>
+      <div>${table(['One request', 'GPU time', 'Cost'], [['Prefill', time(pre), usd(pre * usdS)], [`Decode: ${int(R.Lg)} steps, shared by ${int(R.B)}`, time(dec), usd(dec * usdS)], { total: ['Total', time(pre + dec), usd((pre + dec) * usdS)] }])}
+      <p style="margin-top:10px">When one GPU does both jobs, prefill interrupts decode and output drops from ${sig(R.tput)} to <b>${sig(R.both)} tok/s</b>.</p>
+      <p style="margin-top:8px">${R.cached > 0 ? `Caching cuts the GPU cost of input ${times(cold.costIn / R.costIn)}. An API that bills cached tokens at 10% of list would charge ${pct(disc)} of the full input price for this prompt.` : 'Nothing is cached here, so an API cache discount would not apply either.'}</p></div></div>`;
+  },
+};
+// Context length below which some batch size could push decode past the ridge.
+function crossing(r) {
+  const c = 2 * r.P / (r.ridge * r.kvTok - 4 * r.heads);
+  return c > 0 ? `A very large batch could only reach the ridge with contexts shorter than about ${int(c)} tokens.` : 'With this cache size, a large enough batch can always reach the ridge.';
+}
+function drawDrawers() { for (const id in DRAWERS) { const d = $('#' + id); if (d.open) put($('.math', d), DRAWERS[id]()); } }
+
+const LIVE = {
+  wGB: r => si(r.weights, 'B'), todo: r => int(r.Lp - r.cached), preAI: r => sig(r.prefill.ai), preTc: r => time(r.prefill.tc), preTm: r => time(r.prefill.tm),
+  preWhy: r => r.prefill.compute ? 'compute sets the time to first token' : 'this prompt is short enough that memory sets the time to first token', decTm: r => time(r.decode.tm), decTc: r => time(r.decode.tc),
+  kvTok: r => perTok(r.kvTok), reqTok: r => int(r.Lp + r.Lg), reqKv: r => gib(r.kvTok * (r.Lp + r.Lg)), lim: r => sig(r.aiLimit), cross: crossing,
+  mName: () => MODELS[S.model].name, q: () => MODELS[S.model].q, kvh0: () => MODELS[S.model].kv, qkv: () => MODELS[S.model].q / MODELS[S.model].kv + '×', maxSeq: () => int(S.maxSeq), empty: r => pct(1 - (r.Lp + r.Lg) / Math.max(S.maxSeq, r.Lp + r.Lg)), emptyChat: () => pct(1 - 3400 / S.maxSeq),
+  cheap: r => { const on = run({ ...S, prefix: true, stamp: 1, shared: .9 }), off = run({ ...S, prefix: false }); return on.cached ? `At 90% reuse, each one costs ${pct(1 - (off.prefill.t - on.prefill.t) / on.cached / (off.prefill.t / off.Lp))} of the GPU time of a new token here.` : ''; },
+};
+const liveEls = $$('[data-v]').filter(e => LIVE[e.dataset.v]);
+function drawLive() { for (const e of liveEls) { const t = String(LIVE[e.dataset.v](R)); if (e.textContent !== t) e.textContent = t; } }
+
+let checkKey = '';
+const markShape = (m, x, y) => m === 'c' ? `<circle cx="${x}" cy="${y}" r="5"/>` : m === 's' ? `<rect x="${x - 4.5}" y="${y - 4.5}" width="9" height="9"/>` : `<path d="M${x} ${y - 6}l5.8 10h-11.6z"/>`;
+function drawCheck() {
+  const { width: W, height: H } = size.svgC, key = [S.mfu, S.mbu, S.reserve, W].join();
+  if (key === checkKey) return;
+  checkKey = key;
+  const rows = predictBench({ mfu: S.mfu, mbu: S.mbu, reserve: S.reserve }), errs = rows.map(r => Math.abs(r.err)).sort((a, b) => a - b);
+  $('[data-v=errMed]').textContent = (errs[12] * 100).toFixed(0) + '%'; $('[data-v=errMax]').textContent = (errs[24] * 100).toFixed(0) + '%';
+  const L = 58, R0 = W - 14, top = 14, bot = H - 42, lo = Math.log10(90), hi = Math.log10(50000), X = v => L + (Math.log10(v) - lo) / (hi - lo) * (R0 - L), Y = v => bot - (Math.log10(clamp(v, 90, 50000)) - lo) / (hi - lo) * (bot - top);
+  const grid = [100, 1000, 10000].map(v => `<path d="M${X(v)} ${top}V${bot}M${L} ${Y(v)}H${R0}" style="stroke:var(--grid)"/><text x="${X(v)}" y="${bot + 16}" text-anchor="middle">${int(v)}</text><text x="${L - 7}" y="${Y(v) + 4}" text-anchor="end">${int(v)}</text>`).join('');
+  svgC.innerHTML = `<clipPath id="cc"><rect x="${L}" y="${top}" width="${R0 - L}" height="${bot - top}"/></clipPath>${grid}<g clip-path="url(#cc)"><path d="M${X(90)} ${Y(90 * 1.25)}L${X(40000)} ${Y(50000)}H${X(50000)}V${Y(40000)}L${X(112.5)} ${Y(90)}H${X(90)}z" style="fill:var(--ink3);opacity:.13"/><path d="M${X(90)} ${Y(90)}L${X(50000)} ${Y(50000)}" style="stroke:var(--ink3)"/></g>
+    <text x="${(L + R0) / 2}" y="${H - 8}" text-anchor="middle">Measured output tokens/s</text><text transform="translate(13 ${(top + bot) / 2})rotate(-90)" text-anchor="middle">Computed output tokens/s</text>
+    ${rows.map((r, i) => `<g data-c="${i}" tabindex="0" role="img" aria-label="${r.b.short}, ${r.Lp}/${r.Lg}, measured ${int(r.measured)}, computed ${int(r.computed)}" style="fill:color-mix(in srgb,var(--ink) 62%,transparent);stroke:var(--face);stroke-width:1.5"><circle cx="${X(r.measured)}" cy="${Y(r.computed)}" r="12" style="fill:transparent;stroke:none"/>${markShape(r.b.mark, X(r.measured), Y(r.computed))}</g>`).join('')}`;
+  svgC._rows = rows;
+  put($('#cTab'), table(['Source', 'Prompt / output', 'Batch', 'Measured', 'Computed', 'Error'], rows.map(r => [r.b.short, `${int(r.Lp)} / ${int(r.Lg)}`, int(r.batch), int(r.measured), int(r.computed), (r.err > 0 ? '+' : '−') + Math.abs(r.err * 100).toFixed(0) + '%'])));
+}
+$('#cLeg').innerHTML = BENCH.map(b => `<li><svg viewBox="0 0 14 14" style="fill:var(--ink2)" aria-hidden="true">${markShape(b.mark, 7, 7)}</svg>${b.name}</li>`).join('');
+
+function draw() {
+  R = simulate(N);
+  drawPrompt(); drawVram(); drawRoof(); drawMetrics(); drawStrip(); drawWires(); drawDrawers(); drawLive(); drawCheck(); syncSliders();
+  if (hot) put(tip, tipText(hot));
+}
+
+/* ---------- 8. Controls ---------- */
+const nice = v => { if (v < 100) return Math.round(v); const s = 10 ** Math.floor(Math.log10(v)) / 20; return Math.round(v / s) * s; };
+const SLIDERS = [
+  { k: 'Lp', host: 'rail', label: 'Prompt tokens', min: 16, max: 122880, log: 1, marks: { 16: '16', 100: '100', 1000: '1k', 1e4: '10k', 122880: '123k' } },
+  { k: 'Lg', host: 'rail', label: 'Output tokens', min: 1, max: 8192, log: 1, marks: { 1: '1', 10: '10', 100: '100', 1000: '1k', 8192: '8k' } },
+  { k: 'B', host: 'rail', label: 'Batch size', min: 1, max: 512, log: 1, marks: { 1: '1', 10: '10', 100: '100', 512: '512' } },
+  { k: 'shared', host: 'k1', label: 'Shared with last request', min: 0, max: 1, step: .01, show: pct, marks: { 0: '0', .5: '50%', 1: '100%' } },
+  { k: 'reserve', host: 'k2', label: 'Runtime reserve', min: 0, max: .2, step: .01, show: x => `${pct(x)}`, marks: { 0: '0', .1: '10%', .2: '20%' } },
+  { k: 'mfu', host: 'k3', label: 'MFU (peak FLOPs used)', min: .3, max: .8, step: .01, show: pct, marks: { .3: '30%', .5: '50%', .8: '80%' } },
+  { k: 'mbu', host: 'k3', label: 'MBU (bandwidth used)', min: .5, max: 1, step: .01, show: pct, marks: { .5: '50%', .75: '75%', 1: '100%' } },
+  { k: 'price', host: 'k4', label: 'GPU/hour', min: .1, max: 12, step: .01, show: rent, marks: { .1: '$0.1', 6: '$6', 12: '$12' } },
+  { k: 'sched', host: 'k4', label: 'Scheduling', min: 0, max: .2, step: .001, show: x => Math.round(x * 1e3) + ' ms', marks: { 0: '0', .1: '100', .2: '200 ms' } },
+];
+const OPTIONS = [
+  { k: 'prefix', label: 'Prefix caching', opts: [[true, () => 'On'], [false, () => 'Off']], out: r => 'TTFT ' + time(r.ttft) },
+  { k: 'heads', label: 'Attention (KV heads)', opts: [['gqa', m => 'GQA, ' + m.kv], ['mha', m => 'MHA, ' + m.q]], out: r => gib(r.kv) + ' of KV' },
+  { k: 'paged', label: 'PagedAttention', opts: [[true, () => 'On'], [false, () => 'Off']], out: r => 'Fits batch ' + int(r.maxB) },
+  { k: 'wq', label: 'Weight precision', opts: [['bf16', () => 'BF16'], ['fp8', () => 'FP8'], ['int4', () => 'INT4']], out: r => gib(r.weights) },
+  { k: 'kq', label: 'KV cache precision', opts: [['bf16', () => 'BF16'], ['fp8', () => 'FP8']], out: r => gib(r.kv) + ' of KV' },
+];
+const pos = (c, v) => c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) * 1000 : v;
+const val = (c, p) => c.log ? clamp(nice(c.min * (c.max / c.min) ** (p / 1000)), c.min, c.max) : p;
+
+const sliderHtml = c => {
+  const linear = Object.entries(c.marks).map(([v, t]) => { const x = (v - c.min) / (c.max - c.min) * 100; return `<text x="${x}%" y="17" text-anchor="middle">${t}</text>`; }).join('') + Array.from({ length: 11 }, (_, i) => `<line x1="${i * 10}%" x2="${i * 10}%" y1="0" y2="${i % 5 ? 4 : 7}"/>`).join('');
+  const log = c.log && logTicks(c.min, c.max, c.marks, 6).replace(/y1="6" y2="(-?\d+)"/g, (_, y) => `y1="0" y2="${6 - y - 1}"`);
+  return `<div class="sl"><label for="r-${c.k}">${c.label}</label>${c.log ? `<input class="numin" id="i-${c.k}" inputmode="numeric" autocomplete="off" aria-label="${c.label}, exact value">` : `<output id="o-${c.k}" for="r-${c.k}"></output>`}<input type="range" id="r-${c.k}" min="${c.log ? 0 : c.min}" max="${c.log ? 1000 : c.max}" step="${c.log ? 1 : c.step}"><svg class="ticks" aria-hidden="true">${c.log ? log : linear}</svg></div>`;
+};
+const optionHtml = o => `<fieldset><legend>${o.label}</legend><div class="set">${o.opts.map(([v], i) => `<label><input type="radio" name="${o.k}" data-i="${i}"><b></b><span></span></label>`).join('')}</div>${o.k === 'paged' ? `<div class="res"><label for="maxSeq">Off reserves</label><select id="maxSeq">${[8192, 32768, 131072].map(v => `<option value="${v}">${int(v)}</option>`).join('')}</select> slots per request</div>` : ''}</fieldset>`;
+const pick = (id, label, list) => `<div><label for="${id}">${label}</label><select id="${id}">${Object.entries(list).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('')}</select></div>`;
+$('#rail').innerHTML = `<div class="picks">${pick('model', 'Model', MODELS)}${pick('gpu', 'GPU', GPUS)}<p id="spec-model"></p><p id="spec-gpu"></p></div>`;
+$('#k1').innerHTML = optionHtml(OPTIONS[0]);
+for (const c of SLIDERS) $('#' + c.host).insertAdjacentHTML('beforeend', sliderHtml(c));
+$('#rail').insertAdjacentHTML('beforeend', OPTIONS.slice(1).map(optionHtml).join(''));
+
+for (const c of SLIDERS) {
+  const range = $('#r-' + c.k), box = $('#i-' + c.k);
+  range.addEventListener('input', () => touch({ [c.k]: val(c, +range.value) }));
+  if (!c.log) continue;
+  range.addEventListener('keydown', e => { // one press always changes the value, even where the log scale is finer than an integer
+    const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key], jump = { PageUp: 2, PageDown: .5 }[e.key];
+    if (!dir && !jump) return;
+    e.preventDefault();
+    let v = S[c.k];
+    if (jump) v = nice(v * jump); else for (let p = pos(c, v); v === S[c.k] && p >= 0 && p <= 1000; p += dir) v = val(c, p);
+    touch({ [c.k]: clamp(v, c.min, c.max) });
+  });
+  const typed = () => box.value.trim() ? Math.round(+box.value.replace(/[,\s]/g, '')) : NaN;
+  box.addEventListener('input', () => { const v = typed(); if (v >= c.min && v <= c.max) touch({ [c.k]: v }); });
+  box.addEventListener('blur', () => { const v = typed(); if (!isNaN(v) && v !== S[c.k]) touch({ [c.k]: clamp(v, c.min, c.max) }); box.value = int(S[c.k]); });
+  box.addEventListener('keydown', e => { if (e.key === 'Enter') box.blur(); });
+}
+for (const o of OPTIONS) $$(`[name=${o.k}]`).forEach(el => el.addEventListener('change', () => touch({ [o.k]: o.opts[el.dataset.i][0] }, 450)));
+for (const id of ['model', 'gpu', 'maxSeq']) $('#' + id).addEventListener('change', e => touch({ [id]: id === 'maxSeq' ? +e.target.value : e.target.value, ...(id === 'gpu' && { price: null }) }, 450));
+
+// Thumbs follow the tween, so the batch slider climbs by itself in the serving scenario.
+function syncSliders() {
+  for (const c of SLIDERS) {
+    const v = c.k === 'shared' ? R.shared / R.Lp : c.k === 'reserve' ? R.reserve / R.cap : R[c.k], range = $('#r-' + c.k), box = $('#i-' + c.k), text = c.log ? int(v) : c.show(v);
+    range.value = pos(c, v); range.setAttribute('aria-valuetext', text);
+    if (c.log) { if (document.activeElement !== box) box.value = text; } else $('#o-' + c.k).textContent = text;
+  }
+}
+function afterChange() {
+  const m = MODELS[S.model], g = GPUS[S.gpu], c = SCENES[scene], r = run(S);
+  $('#model').value = S.model; $('#gpu').value = S.gpu; $('#maxSeq').value = S.maxSeq;
+  $('#spec-model').textContent = `${sig(m.published / 1e9)}B parameters, ${m.layers} layers, ${m.q} query and ${m.kv} KV heads of size ${m.dh}`;
+  $('#spec-gpu').textContent = `${g.bf16} BF16 TFLOPS (${g.fp8 === g.bf16 ? 'no FP8 cores' : int(g.fp8) + ' in FP8'}), ${g.tbs} TB/s`;
+  for (const o of OPTIONS) $$(`[name=${o.k}]`).forEach((el, i) => {
+    const [v, name] = o.opts[i], lab = el.parentNode;
+    el.checked = S[o.k] === v; $('b', lab).textContent = name(m); $('span', lab).textContent = o.out(run({ ...S, [o.k]: v }));
+  });
+  $$('.chip').forEach((b, i) => b.setAttribute('aria-pressed', i === scene));
+  const act = $('#act');
+  act.hidden = !c;
+  if (c) {
+    const target = c.from && S.B === c.from.B ? { ...S, B: c.set.B } : S, on = Object.entries(c.do).every(([k, v]) => S[k] === v);
+    $('#say').textContent = c.say(run(target), on, target);
+    act.textContent = on ? c.back : c.act; act.onclick = () => go(on ? c.undo : c.do);
+  } else $('#say').textContent = `${m.name} in ${S.wq.toUpperCase()} on one ${g.name}. ${r.oom ? `Batch ${S.B} does not fit${r.maxB ? `; batch ${int(r.maxB)} is the largest that does` : ', and neither does a single request'}.` : `Batch ${S.B} fits, and the limit for this request shape is ${int(r.maxB)}.`} Prefill is limited by ${r.prefill.compute ? 'compute' : 'memory bandwidth'} and decode by ${r.decode.compute ? 'compute' : 'memory bandwidth'}.`;
+  $$('[data-go]').forEach(b => { const on = Object.entries(JSON.parse(b.dataset.go)).every(([k, v]) => S[k] === v); b.textContent = b.dataset.t.split('|')[+on]; });
+}
+
+$('#chips').innerHTML = SCENES.map((c, i) => `<li><button type="button" class="chip" aria-pressed="false"><i>${i + 1}</i><b>${c.name}</b><span>${c.sub}</span></button></li>`).join('');
+$$('.chip').forEach((b, i) => b.addEventListener('click', () => loadScene(i)));
+$$('[data-go]').forEach(b => b.addEventListener('click', () => {
+  const on = Object.entries(JSON.parse(b.dataset.go)).every(([k, v]) => S[k] === v);
+  inst.scrollIntoView({ behavior: still.matches ? 'auto' : 'smooth', block: 'start' });
+  touch(JSON.parse(on ? b.dataset.back : b.dataset.go), 900);
+}));
+
+// The timestamp: drag it, click the bar, or use the keyboard.
+const tape = $('#tape'); let dragging = false;
+const moveStamp = (e, ms) => {
+  const b = svgP.getBoundingClientRect(), end = b.width * S.Lp / (S.Lp + S.Lg), x = e.clientX - b.left;
+  scene = scene === 1 ? 1 : -1; go({ stamp: x < 6 ? 0 : x > end - 6 ? 1 : x / end }, ms); // snap to either end
+};
+tape.addEventListener('pointerdown', e => { if (e.button) return; dragging = true; tape.setPointerCapture(e.pointerId); if (e.target !== stamp) moveStamp(e, 250); });
+tape.addEventListener('pointermove', e => { if (dragging && e.buttons) moveStamp(e, 0); });
+for (const ev of ['pointerup', 'pointercancel']) tape.addEventListener(ev, () => { dragging = false; });
+stamp.addEventListener('keydown', e => {
+  const d = { ArrowLeft: -.01, ArrowDown: -.01, ArrowRight: .01, ArrowUp: .01, PageDown: -.1, PageUp: .1, Home: -1, End: 1 }[e.key];
+  if (d) { e.preventDefault(); scene = scene === 1 ? 1 : -1; go({ stamp: clamp(S.stamp + d, 0, 1) }, 0); }
+});
+
+// Inspect: hover, focus or tap anything tagged data-k.
+function showTip(html, x, y) {
+  put(tip, html); tip.style.visibility = 'visible';
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.transform = `translate(${clamp(x + 16, 8, innerWidth - w - 8)}px,${y + h + 26 > innerHeight ? Math.max(8, y - h - 14) : y + 18}px)`;
+}
+const tipText = k => { const a = about(k); return `<b>${a.name}: ${a.val}</b>${a.say}`; };
+let rest = 0;
+function inspect(k, x, y, fromStrip) {
+  if (hot !== k) {
+    hot = k; spine.classList.toggle('tracing', !!k);
+    if (k) $$('[data-k]', spine).forEach(e => e.classList.toggle('lit', LINEAGE[k].includes(e.dataset.k)));
+    drawWires();
+    clearTimeout(rest); // the formula follows once the pointer rests, so it survives the trip down to the strip
+    if (k && !fromStrip) rest = setTimeout(() => { focusKey = k; drawStrip(); }, 90);
+  }
+  if (k) showTip(tipText(k), x, y); else tip.style.visibility = 'hidden';
+}
+const trace = e => { const d = !dragging && e.target.closest?.('#spine [data-k],#spine [data-l]')?.dataset; inspect(d ? d.k ?? d.l : null, e.clientX, e.clientY, d && !d.k); };
+spine.addEventListener('pointermove', trace);
+spine.addEventListener('pointerleave', () => inspect(null));
+spine.addEventListener('focusin', e => { const el = e.target.closest('[data-k]'); if (el && el.matches(':focus-visible')) { const b = el.getBoundingClientRect(); inspect(el.dataset.k, b.left, b.bottom); } });
+spine.addEventListener('focusout', () => inspect(null));
+addEventListener('keydown', e => { if (e.key === 'Escape') inspect(null); });
+const overCheck = e => {
+  const el = e.target.closest('[data-c]'); if (!el) { tip.style.visibility = 'hidden'; return; }
+  const r = svgC._rows[el.dataset.c], b = el.getBoundingClientRect();
+  showTip(`<b>${r.b.short}</b>${int(r.Lp)} in, ${int(r.Lg)} out, batch ${int(r.batch)}. Measured ${int(r.measured)} tok/s, computed ${int(r.computed)} (${r.err > 0 ? '+' : '−'}${Math.abs(r.err * 100).toFixed(0)}%).`, e.clientX ?? b.right, e.clientY ?? b.bottom);
+};
+svgC.addEventListener('pointermove', overCheck); svgC.addEventListener('focusin', overCheck);
+for (const ev of ['pointerleave', 'focusout']) svgC.addEventListener(ev, () => { tip.style.visibility = 'hidden'; });
+addEventListener('click', e => svgC.contains(e.target) ? overCheck(e) : trace(e)); // a tap sends no pointermove
+
+const dark = () => (document.documentElement.style.colorScheme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
+const themeLabel = () => { $('#theme').textContent = dark() ? 'Light theme' : 'Dark theme'; };
+$('#theme').addEventListener('click', () => { document.documentElement.style.colorScheme = dark() ? 'light' : 'dark'; themeLabel(); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeLabel);
+for (const id in DRAWERS) $('#' + id).addEventListener('toggle', drawDrawers);
+
+/* ---------- 9. Self-test ---------- */
+function selfTest() {
+  const out = [], ok = (name, pass) => out.push([name, !!pass]), near = (a, b, e = 1e-9) => Math.abs(a - b) <= e * Math.max(1, Math.abs(a), Math.abs(b));
+  let seed = 7; const rnd = () => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 2 ** 32; };
+  const any = a => a[Math.floor(rnd() * a.length)], ids = Object.keys(MODELS);
+  const random = () => ({ ...BASE, model: any(ids), gpu: any(Object.keys(GPUS)), heads: any(['gqa', 'mha']), paged: any([true, false]), prefix: any([true, false]), wq: any(['bf16', 'fp8', 'int4']), kq: any(['bf16', 'fp8']),
+    Lp: Math.round(16 * 2 ** (rnd() * 10)), Lg: Math.round(2 ** (rnd() * 12)), B: Math.round(2 ** (rnd() * 9)), shared: rnd(), stamp: rnd(), maxSeq: any([8192, 32768]), mfu: .3 + rnd() / 2, mbu: .5 + rnd() / 2 });
+  const many = Array.from({ length: 300 }, random), runs = many.map(run), m = MODELS.l70, kv = (L, B, h = m.kv) => kvBytes(m.layers, h, m.dh, L, B, 2);
+
+  ok('Parameter counts derived from the configs equal the published ones', ids.every(i => countParams(MODELS[i], MODELS[i].kv) === MODELS[i].published));
+  ok('KV cache is linear in sequence length', [1, 7, 4500].every(L => kv(2 * L, 4) === 2 * kv(L, 4) && kv(L + 9, 4) - kv(L, 4) === kv(9, 4)));
+  ok('KV cache is linear in batch size', [1, 3, 64].every(B => kv(4500, B) === B * kv(4500, 1)));
+  ok('The simulator stores exactly 2 × layers × KV heads × head size × tokens × batch × bytes', many.every((s, i) => { const M = MODELS[s.model]; return s.prefix || near(runs[i].kv, kvBytes(M.layers, s.heads === 'mha' ? M.q : M.kv, M.dh, s.Lp + s.Lg, s.B, KV_BYTES[s.kq])); }));
+  ok('GQA → MHA multiplies the KV cache by exactly query heads ÷ KV heads', ids.every(i => run({ ...BASE, model: i, heads: 'mha' }).kv / run({ ...BASE, model: i }).kv === MODELS[i].q / MODELS[i].kv));
+  const hitRun = run({ ...BASE, prefix: true }), top = run({ ...BASE, prefix: true, stamp: 0 }), none = run(BASE);
+  ok('A timestamp at position 0 leaves 0% savings', top.cached === 0 && top.costIn === none.costIn && top.ttft === none.ttft && hitRun.costIn < none.costIn);
+  ok('Cached tokens never grow as the timestamp moves earlier', Array.from({ length: 41 }, (_, i) => run({ ...BASE, Lp: 3000, prefix: true, stamp: i / 40 }).cached).every((c, i, a) => !i || c >= a[i - 1]));
+  ok('Chained block hashes match ⌊min(L−1, shared, timestamp) ÷ 16⌋ × 16', many.every(s => { const sh = Math.round(s.shared * s.Lp), b = Math.round(s.stamp * (s.Lp - 1)); return cachedTokens(s.Lp, sh, b) === Math.floor(Math.min(s.Lp - 1, sh, b) / BLOCK) * BLOCK; }));
+  ok('Decode at batch 1 in BF16 sits below the H100 ridge for every model', ids.every(i => { const r = run({ ...BASE, model: i }); return r.decode.ai < r.ridge0 && r.decode.ai < r.ridge && !r.decode.compute; }));
+  ok('BF16 prefill intensity equals uncached tokens when attention and KV traffic are removed', near(phase(plan(BASE), 2 * N.P * 777, 0, 2 * N.P, 0).ai, 777));
+  ok('Out of memory exactly when weights + reserve + KV + empty slots exceed the card', runs.every(r => r.oom === (r.weights + r.reserve + r.kv + r.waste > r.cap)));
+  ok('The largest batch fits and one more does not', many.every((s, i) => { const b = runs[i].maxB; return (b === 0 || !run({ ...s, B: b }).oom) && run({ ...s, B: b + 1 }).oom; }));
+  ok('Paging wastes under 16 slots per request, and under 4% from 400 tokens up', many.every((s, i) => { const r = runs[i], e = r.slot - r.own; return !s.paged || (e >= 0 && e < 16 && (r.own < 400 || e / r.slot < .04)); }));
+  ok('Each phase takes the longer of arithmetic and memory time, and no dot rises above the roof', runs.every(r => [r.prefill, r.decode].every(p => p.t === Math.max(p.tc, p.tm) && p.rate <= Math.min(r.peak * r.mfu, r.bw * r.mbu * p.ai) * (1 + 1e-9) && p.compute === (p.ai >= r.ridge * (1 - 1e-12)))));
+  ok('Costs add up to GPU rental time', runs.every(r => near((r.costIn * r.Lp + r.costOut) / 1e6, r.price / 3600 * (r.prefill.t + r.decode.t / r.B))));
+  const sc = (i, p) => run({ ...BASE, ...SCENES[i].set, ...p }), s1 = sc(0), s2 = sc(1), s3 = sc(2), gq = sc(3), mh = sc(3, { heads: 'mha' });
+  ok('Scenario 1: prefill is compute-bound, decode is memory-bound, and it fits', s1.prefill.compute && !s1.decode.compute && !s1.oom);
+  ok('Scenario 2: TTFT and input cost fall 8 to 10 times', [s1.ttft / s2.ttft, s1.costIn / s2.costIn].every(x => x >= 8 && x <= 10));
+  ok('Scenario 3: decode intensity rises with batch and stays left of the ridge until memory runs out', s3.oom && s3.maxB < 64 && s3.decode.ai > 20 * sc(2, { B: 1 }).decode.ai && sc(2, { B: s3.maxB }).decode.ai < s3.ridge);
+  ok('Scenario 4: the 70B KV cache grows 8 times and stops fitting', mh.kv / gq.kv === 8 && !gq.oom && mh.oom);
+  ok('Scenario 5: the 70B model misses the L40S in BF16 and FP8 and fits in INT4', sc(4).oom && sc(4, { wq: 'fp8' }).oom && !sc(4, { wq: 'int4' }).oom);
+  // The alert on the page has to agree with the arithmetic too.
+  ok('The out-of-memory alert on the page agrees with the arithmetic', many.slice(0, 12).every(s => { go(s, 0); return $('#fit').classList.contains('bad') === R.vram > R.cap; }));
+  const bad = out.filter(o => !o[1]);
+  console.log(bad.length ? 'SELFTEST FAIL: ' + bad.map(o => o[0]).join(' | ') : `SELFTEST PASS (${out.length} checks)`);
+  $('#tests summary').textContent = `Self-test: ${out.length - bad.length} of ${out.length} checks passed in your browser just now`;
+  $('#tests ul').innerHTML = out.map(([n, p]) => `<li>${p ? 'Pass' : 'FAIL'}: ${n}</li>`).join('');
+}
+
+/* ---------- 10. Start ---------- */
+const sized = [svgP, svgV, svgR, svgC], measure = () => sized.forEach(e => { const b = e.getBoundingClientRect(); size[e.id] = { width: b.width, height: b.height }; });
+measure(); themeLabel(); selfTest();
+scene = 0; focusKey = SCENES[0].key; go({ ...BASE }, 0);
+new ResizeObserver(() => { measure(); draw(); }).observe(inst);
+</script>
+</body>
+</html>
